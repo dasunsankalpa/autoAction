@@ -1,0 +1,19 @@
+// This file is read by the workflow only.
+// It is safe to commit — it contains no credentials.
+// Signing values are injected via environment variables from GitHub Secrets.
+
+android {
+    signingConfigs {
+        release {
+            storeFile file(System.getenv("KEYSTORE_FILE") ?: "action-recorder-release.jks")
+            storePassword System.getenv("STORE_PASSWORD")
+            keyAlias System.getenv("KEY_ALIAS")
+            keyPassword System.getenv("KEY_PASSWORD")
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+        }
+    }
+}
