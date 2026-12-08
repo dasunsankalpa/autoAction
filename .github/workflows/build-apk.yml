@@ -26,9 +26,6 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install dependencies
         run: npm ci
 
@@ -48,6 +45,7 @@ jobs:
         run: ./gradlew assembleRelease --no-daemon
         working-directory: android
         env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
           KEYSTORE_FILE: action-recorder-release.jks
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -55,12 +53,13 @@ jobs:
 
       - name: Verify APK permissions
         run: |
+          AAPT=$(find /usr/local/lib/android/sdk/build-tools -name "aapt" | sort -r | head -1)
           APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -1)
           echo "APK path: $APK"
           echo "--- APK permissions ---"
-          aapt dump permissions "$APK"
+          "$AAPT" dump permissions "$APK"
           echo "--- Confirming blocked permissions are absent ---"
-          aapt dump permissions "$APK" | grep -E "SYSTEM_ALERT_WINDOW|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|INTERNET|VIBRATE" && echo "WARNING: blocked permission still present" || echo "OK: all 5 blocked permissions are absent"
+          "$AAPT" dump permissions "$APK" | grep -E "SYSTEM_ALERT_WINDOW|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|INTERNET|VIBRATE" && echo "WARNING: blocked permission still present" || echo "OK: all 5 blocked permissions are absent"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
