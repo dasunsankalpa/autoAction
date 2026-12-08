@@ -1,0 +1,4 @@
+<resources>
+    <string name="action_recorder_service_name">Action Recorder test service</string>
+    <string name="action_recorder_service_description">Records supported actions on test screens you explicitly approve and replays them on your command.</string>
+</resources>

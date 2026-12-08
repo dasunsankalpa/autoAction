@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "Action Recorder",
+    "slug": "android-action-recorder",
+    "version": "1.0.0",
+    "platforms": [
+      "android"
+    ],
+    "android": {
+      "package": "com.authorizedtesting.actionrecorder",
+      "allowBackup": false,
+      "versionCode": 1
+    },
+    "extra": {
+      "eas": {
+        "projectId": "71bb3e54-555b-4cec-a6ea-236a4d1d6975"
+      }
+    },
+    "owner": "dasun870"
+  }
+}

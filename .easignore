@@ -1,0 +1,8 @@
+/node_modules/
+/.expo/
+/.verification/
+/android/
+/.env*
+/credentials.json
+*.jks
+*.keystore
