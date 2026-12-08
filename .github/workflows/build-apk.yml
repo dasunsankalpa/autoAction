@@ -41,7 +41,8 @@ jobs:
         shell: bash
 
       - name: Inject signing config
-        run: echo "apply from: '../../signing.gradle'" >> android/app/build.gradle
+        run: |
+          echo 'apply from: "../../signing.gradle"' >> android/app/build.gradle
 
       - name: Build release APK
         run: ./gradlew assembleRelease --no-daemon
