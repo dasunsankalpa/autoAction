@@ -27,7 +27,7 @@ jobs:
           java-version: '17'
 
       - name: Install dependencies
-        run: npm install --omit=dev --legacy-peer-deps
+        run: npm install --legacy-peer-deps
 
       - name: Run Expo prebuild
         run: npx expo prebuild --platform android --clean --no-install
