@@ -31,6 +31,8 @@ jobs:
 
       - name: Run Expo prebuild
         run: npx expo prebuild --platform android --clean --no-install
+        env:
+          APP_VARIANT: production
 
       - name: Decode keystore
         run: |

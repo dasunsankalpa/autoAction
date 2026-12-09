@@ -1,0 +1,59 @@
+name: Build Dev APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Expo prebuild (development variant)
+        run: npx expo prebuild --platform android --clean --no-install
+        env:
+          APP_VARIANT: development
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --no-daemon
+        working-directory: android
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          APP_VARIANT: development
+
+      - name: Verify APK permissions
+        run: |
+          AAPT=$(find /usr/local/lib/android/sdk/build-tools -name "aapt" | sort -r | head -1)
+          APK=$(find android/app/build/outputs/apk/debug -name "*.apk" | head -1)
+          echo "APK path: $APK"
+          echo "--- APK permissions ---"
+          "$AAPT" dump permissions "$APK"
+          echo "--- Confirming INTERNET is present for Metro ---"
+          "$AAPT" dump permissions "$APK" | grep "INTERNET" && echo "OK: INTERNET present for Metro" || echo "WARNING: INTERNET missing"
+          echo "--- Confirming other blocked permissions are absent ---"
+          "$AAPT" dump permissions "$APK" | grep -E "SYSTEM_ALERT_WINDOW|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|VIBRATE" && echo "WARNING: unnecessary permission still present" || echo "OK: unnecessary permissions absent"
+
+      - name: Upload dev APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ActionRecorder-dev
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 30

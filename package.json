@@ -5,10 +5,13 @@
   "main": "index.js",
   "scripts": {
     "start": "expo start --localhost",
-    "prebuild:android": "expo prebuild --platform android --no-install"
+    "start:dev": "APP_VARIANT=development expo start --localhost",
+    "prebuild:android": "expo prebuild --platform android --no-install",
+    "prebuild:dev": "APP_VARIANT=development expo prebuild --platform android --clean --no-install"
   },
   "dependencies": {
     "expo": "58.0.26",
+    "expo-dev-client": "~5.1.0",
     "react": "19.3.0",
     "react-native": "0.88.1"
   },
