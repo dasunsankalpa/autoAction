@@ -27,12 +27,16 @@ jobs:
           java-version: '17'
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --omit=dev --legacy-peer-deps
 
       - name: Run Expo prebuild
         run: npx expo prebuild --platform android --clean --no-install
         env:
           APP_VARIANT: production
+
+      - name: Pin Gradle to 8.13 (avoids Kotlin 2.x clash)
+        run: |
+          sed -i 's|distributionUrl=.*|distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip|' android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Decode keystore
         run: |
