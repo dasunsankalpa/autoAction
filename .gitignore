@@ -6,3 +6,5 @@ credentials.json
 *.jks
 *.keystore
 app.json
+.gradle/
+**/.gradle/

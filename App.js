@@ -206,7 +206,7 @@ export default function App() {
       <StatusBar barStyle="light-content" backgroundColor="#132723" />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
 
-        <Text style={styles.heading}>Action Recorder</Text>
+        <Text style={styles.heading}>Mine</Text>
         <Text style={styles.subheading}>Record and replay supported actions in approved Android test screens.</Text>
 
         {!recorder ? (
