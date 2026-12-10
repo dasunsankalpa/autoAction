@@ -8,7 +8,7 @@ import {
 const recorder = requireOptionalNativeModule("ActionRecorder");
 const initial = { connected: false, mode: "idle", message: "Enable the Android accessibility service to begin.", count: 0 };
 
-function Button({ label, onPress, disabled = false, secondary = false, danger = false }) {
+function Btn({ label, onPress, disabled = false, secondary = false, danger = false }) {
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ disabled }}
       disabled={disabled} onPress={onPress}
@@ -41,7 +41,6 @@ export default function App() {
   const operation = useRef(false);
   const lastMode = useRef("idle");
   const panPos = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
-
   const panResponder = useRef(PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onPanResponderMove: Animated.event([null, { dx: panPos.x, dy: panPos.y }], { useNativeDriver: false }),
@@ -49,13 +48,12 @@ export default function App() {
   })).current;
 
   const idle = state.mode === "idle";
-  const recording = state.mode === "recording" || state.mode === "arming_record";
+  const recording = state.mode === "recording";
   const paused = state.mode === "paused";
   const unsaved = state.mode === "unsaved";
-  const playing = state.mode === "replaying" || paused;
-  const active = recording || paused || playing || unsaved;
+  const replaying = state.mode === "replaying";
+  const active = recording || paused || replaying || unsaved;
 
-  // Duration timer
   useEffect(() => {
     if (recording) {
       if (!recordStart) setRecordStart(Date.now());
@@ -67,13 +65,13 @@ export default function App() {
     }
   }, [recording, recordStart]);
 
-  // Show panel whenever a session is active (even if app is backgrounded)
   useEffect(() => {
     if (active) setShowPanel(true);
     if (idle && lastMode.current !== "idle") setShowPanel(false);
   }, [active, idle]);
 
   async function refreshList() {
+    if (!recorder) return;
     const list = await recorder.recordings();
     setRecordings(list);
   }
@@ -91,24 +89,17 @@ export default function App() {
         setState(status);
         if (lastMode.current !== status.mode) {
           lastMode.current = status.mode;
-          if (status.mode === "idle" || status.mode === "unsaved") {
-            await refreshList();
-          }
+          if (status.mode === "idle" || status.mode === "unsaved") await refreshList();
         }
       } catch (f) {
         if (subscribed) setError(f.message);
-      } finally {
-        pending = false;
-      }
+      } finally { pending = false; }
     }
     refreshList().catch(f => { if (subscribed) setError(f.message); });
     void refresh();
     const timer = setInterval(refresh, 450);
-    const appState = AppState.addEventListener("change", mode => {
-      if (mode === "active") {
-        void refresh();
-        refreshList().catch(f => { if (subscribed) setError(f.message); });
-      }
+    const appState = AppState.addEventListener("change", m => {
+      if (m === "active") { void refresh(); refreshList().catch(() => {}); }
     });
     return () => { subscribed = false; clearInterval(timer); appState.remove(); };
   }, []);
@@ -140,10 +131,11 @@ export default function App() {
 
   async function handleStartRecording() {
     if (!state.connected) {
-      Alert.alert("Accessibility service required", "Enable Action Recorder in Accessibility Settings first.", [
-        { text: "Open Settings", onPress: () => run(recorder.openSettings) },
-        { text: "Cancel", style: "cancel" },
-      ]);
+      Alert.alert("Accessibility service required",
+        "Enable Action Recorder in Accessibility Settings first.", [
+          { text: "Open Settings", onPress: () => run(recorder.openSettings) },
+          { text: "Cancel", style: "cancel" },
+        ]);
       return;
     }
     panPos.setValue({ x: 0, y: 0 });
@@ -152,20 +144,34 @@ export default function App() {
     run(() => recorder.startRecording());
   }
 
-  function handleStop() {
-    run(async () => {
-      await recorder.stop();
-    });
+  async function handleReplay(item) {
+    if (!state.connected) {
+      Alert.alert("Accessibility service required",
+        "Enable Action Recorder in Accessibility Settings first.", [
+          { text: "Open Settings", onPress: () => run(recorder.openSettings) },
+          { text: "Cancel", style: "cancel" },
+        ]);
+      return;
+    }
+    const bingOpen = await recorder.isBingOpen();
+    if (!bingOpen) {
+      Alert.alert("Open Bing first",
+        "Microsoft Bing must be open and visible before replay can start.", [
+          { text: "OK", style: "cancel" },
+        ]);
+      return;
+    }
+    run(() => recorder.replay(item.id));
   }
 
+  function handleStop() { run(() => recorder.stop()); }
   function handleCancel() {
     Alert.alert("Cancel recording", "Discard all captured actions?", [
       { text: "Keep recording", style: "cancel" },
-      { text: "Discard", style: "destructive", onPress: () => run(async () => { await recorder.cancel(); }) },
+      { text: "Discard", style: "destructive", onPress: () => run(() => recorder.cancel()) },
     ]);
   }
 
-  // Show onboarding until accessibility service is connected
   if (recorder && !state.connected && !onboarded) {
     return (
       <View style={styles.screen}>
@@ -173,8 +179,8 @@ export default function App() {
         <View style={styles.onboard}>
           <Text style={styles.heading}>Setup required</Text>
           <Text style={styles.onboardBody}>
-            Action Recorder uses Android's Accessibility Service to record and replay actions.
-            You must enable it once in Settings before using the app.
+            Bing Recorder uses Android's Accessibility Service to record and replay gestures inside Microsoft Bing.
+            Enable it once in Settings before using the app.
           </Text>
           <View style={styles.onboardSteps}>
             <Text style={styles.onboardStep}>1.  Tap <Text style={styles.bold}>Open Accessibility Settings</Text> below.</Text>
@@ -182,12 +188,9 @@ export default function App() {
             <Text style={styles.onboardStep}>3.  Toggle it <Text style={styles.bold}>ON</Text> and confirm.</Text>
             <Text style={styles.onboardStep}>4.  Return here — the app will be ready.</Text>
           </View>
-          <Button label="Open Accessibility Settings"
-            onPress={() => {
-              if (recorder) run(recorder.openSettings);
-              else Linking.sendIntent("android.settings.ACCESSIBILITY_SETTINGS");
-            }} />
-          <Button label="I already enabled it" secondary onPress={() => setOnboarded(true)} />
+          <Btn label="Open Accessibility Settings"
+            onPress={() => recorder ? run(recorder.openSettings) : Linking.sendIntent("android.settings.ACCESSIBILITY_SETTINGS")} />
+          <Btn label="I already enabled it" secondary onPress={() => setOnboarded(true)} />
         </View>
       </View>
     );
@@ -198,8 +201,8 @@ export default function App() {
       <StatusBar barStyle="light-content" backgroundColor="#132723" />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
 
-        <Text style={styles.heading}>Action Recorder</Text>
-        <Text style={styles.subheading}>Records all gestures on any screen automatically.</Text>
+        <Text style={styles.heading}>Bing Recorder</Text>
+        <Text style={styles.subheading}>Records and replays gestures inside Microsoft Bing.</Text>
 
         {!recorder ? (
           <View style={styles.card}>
@@ -212,40 +215,38 @@ export default function App() {
               <View style={styles.banner}>
                 <Text style={styles.bannerText}>{error || state.message}</Text>
                 {!state.connected && (
-                  <Button label="Accessibility settings" onPress={() => run(recorder.openSettings)} disabled={busy} />
+                  <Btn label="Accessibility settings" onPress={() => run(recorder.openSettings)} disabled={busy} />
                 )}
               </View>
             )}
 
             <View style={styles.card}>
               <Text style={styles.cardTitle}>
-                {recording ? "Recording in progress…" : paused ? "Paused" : playing ? "Replaying…" : "Ready to record"}
+                {recording ? "Recording in Bing…" : paused ? "Paused" : replaying ? "Replaying in Bing…" : "Ready"}
               </Text>
               <Text style={styles.copy}>
-                {active ? state.message : "Tap Start Recording, then use any app. All gestures are captured automatically."}
+                {active ? state.message : "Tap Start Recording, then open Bing. All gestures inside Bing are captured automatically."}
               </Text>
-              <Button
-                label={active ? "Recording active — use controls below" : "Start Recording"}
-                disabled={busy || !idle || playing || recording || !state.connected}
+              <Btn
+                label={active ? "Session active — use overlay controls" : "Start Recording"}
+                disabled={busy || !idle || !state.connected}
                 onPress={handleStartRecording}
               />
             </View>
 
-            {/* Saved recordings */}
             <Text style={styles.section}>Saved recordings</Text>
-            {recordings.length === 0 && (
-              <Text style={styles.subheading}>Recordings appear here after you stop.</Text>
-            )}
-            {recordings.map(item => (
+            {recordings.length === 0 ? (
+              <Text style={styles.subheading}>No recordings yet. Tap Start Recording to begin.</Text>
+            ) : recordings.map(item => (
               <View style={styles.card} key={item.id}>
                 <Text style={styles.cardTitle}>{item.name}</Text>
-                <Text style={styles.copy}>{item.count} {item.count === 1 ? "action" : "actions"} · {item.target}</Text>
+                <Text style={styles.copy}>{item.count} {item.count === 1 ? "action" : "actions"}</Text>
                 <View style={styles.row}>
-                  <Button label="Replay" disabled={!state.connected || !idle || busy}
-                    onPress={() => run(() => recorder.replay(item.id))} />
-                  <Button label="Rename" secondary disabled={!idle || busy}
+                  <Btn label="Replay" disabled={!state.connected || !idle || busy}
+                    onPress={() => handleReplay(item)} />
+                  <Btn label="Rename" secondary disabled={!idle || busy}
                     onPress={() => { setRename(item); setTitle(item.name); }} />
-                  <Button label="Delete" secondary disabled={busy || (!idle && !unsaved)}
+                  <Btn label="Delete" danger disabled={busy || (!idle && !unsaved)}
                     onPress={() => remove(item)} />
                 </View>
               </View>
@@ -254,16 +255,15 @@ export default function App() {
         )}
       </ScrollView>
 
-      {/* Floating control panel — always on top, draggable */}
       {showPanel && (
         <Animated.View style={[styles.panel, { transform: panPos.getTranslateTransform() }]}>
           <View style={styles.panelHandle} {...panResponder.panHandlers}>
-            <Text style={styles.panelTitle}>{recording ? "● REC" : paused ? "⏸ PAUSED" : playing ? "▶ REPLAY" : "■ DONE"}</Text>
+            <Text style={styles.panelTitle}>
+              {recording ? "● REC" : paused ? "⏸ PAUSED" : replaying ? "▶ REPLAY" : "■ DONE"}
+            </Text>
             <Text style={styles.panelDuration}>{formatDuration(elapsed)}</Text>
           </View>
-          <Text style={styles.panelCount}>
-            {state.count} {state.count === 1 ? "action" : "actions"}
-          </Text>
+          <Text style={styles.panelCount}>{state.count} {state.count === 1 ? "action" : "actions"}</Text>
           <Text style={styles.panelStatus} numberOfLines={2}>{state.message}</Text>
           <View style={styles.panelRow}>
             {(recording || paused) && (
@@ -272,7 +272,19 @@ export default function App() {
                 <Text style={styles.panelBtnText}>{paused ? "Resume" : "Pause"}</Text>
               </Pressable>
             )}
+            {replaying && (
+              <Pressable style={[styles.panelBtn, styles.panelBtnPrimary]}
+                disabled={busy} onPress={() => run(recorder.pause)}>
+                <Text style={styles.panelBtnText}>Pause</Text>
+              </Pressable>
+            )}
             {(recording || paused || unsaved) && (
+              <Pressable style={[styles.panelBtn, styles.panelBtnStop]}
+                disabled={busy} onPress={handleStop}>
+                <Text style={styles.panelBtnText}>Stop</Text>
+              </Pressable>
+            )}
+            {replaying && (
               <Pressable style={[styles.panelBtn, styles.panelBtnStop]}
                 disabled={busy} onPress={handleStop}>
                 <Text style={styles.panelBtnText}>Stop</Text>
@@ -294,7 +306,6 @@ export default function App() {
         </Animated.View>
       )}
 
-      {/* Rename modal */}
       <Modal visible={!!rename} animationType="fade" transparent onRequestClose={() => setRename(null)}>
         <View style={styles.scrim}>
           <View style={[styles.card, styles.renameCard]}>
@@ -302,9 +313,9 @@ export default function App() {
             <TextInput accessibilityLabel="Recording name" value={title} onChangeText={setTitle}
               style={styles.input} maxLength={80} />
             <View style={styles.row}>
-              <Button label="Save name" disabled={!title.trim() || busy}
+              <Btn label="Save" disabled={!title.trim() || busy}
                 onPress={() => run(async () => { await recorder.rename(rename.id, title); setRename(null); })} />
-              <Button label="Cancel" secondary onPress={() => setRename(null)} />
+              <Btn label="Cancel" secondary onPress={() => setRename(null)} />
             </View>
           </View>
         </View>
@@ -320,12 +331,12 @@ const styles = StyleSheet.create({
   onboardSteps: { backgroundColor: "#1e3d30", borderRadius: 14, padding: 16, gap: 10 },
   onboardStep: { color: "#c9dcd3", fontSize: 14, lineHeight: 22 },
   bold: { color: "#f5faf5", fontWeight: "700" },
-  content: { padding: 20, paddingBottom: 60, gap: 13 },
+  content: { padding: 20, paddingBottom: 120, gap: 13 },
   heading: { color: "#f5faf5", fontSize: 34, fontWeight: "800" },
   subheading: { color: "#c9dcd3", fontSize: 15, lineHeight: 22 },
   card: { backgroundColor: "#f5f8f2", borderRadius: 16, padding: 16, gap: 10 },
   cardTitle: { color: "#152e26", fontSize: 19, fontWeight: "700" },
-  section: { color: "#f5faf5", fontSize: 22, fontWeight: "700" },
+  section: { color: "#f5faf5", fontSize: 22, fontWeight: "700", marginTop: 8 },
   copy: { color: "#405b50", fontSize: 14, lineHeight: 20 },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   button: { backgroundColor: "#195847", borderRadius: 10, paddingHorizontal: 14, paddingVertical: 11, alignSelf: "flex-start" },
@@ -339,9 +350,8 @@ const styles = StyleSheet.create({
   banner: { backgroundColor: "#1e3d30", borderRadius: 12, padding: 14, gap: 10 },
   bannerText: { color: "#c9dcd3", fontSize: 14, lineHeight: 20 },
   panel: {
-    position: "absolute", bottom: 40, alignSelf: "center", left: 16, right: 16,
-    backgroundColor: "#0f2820", borderRadius: 18,
-    padding: 16, gap: 8,
+    position: "absolute", bottom: 40, left: 16, right: 16,
+    backgroundColor: "#0f2820", borderRadius: 18, padding: 16, gap: 8,
     shadowColor: "#000", shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.5, shadowRadius: 12, elevation: 16,
   },

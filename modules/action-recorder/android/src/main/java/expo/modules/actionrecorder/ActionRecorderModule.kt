@@ -18,7 +18,7 @@ class ActionRecorderModule : Module() {
             RecorderService.current?.state() ?: mapOf(
                 "connected" to false, "mode" to "idle", "count" to 0,
                 "message" to if (Build.VERSION.SDK_INT < 31) "This recorder requires Android 12 or later."
-                    else "Enable Action Recorder test service in Android Accessibility settings.",
+                    else "Enable Action Recorder in Android Accessibility settings.",
             )
         }.runOnQueue(Queues.MAIN)
 
@@ -31,8 +31,12 @@ class ActionRecorderModule : Module() {
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("stop") { service().stop() }.runOnQueue(Queues.MAIN)
-        AsyncFunction("pause") { service().pauseReplay() }.runOnQueue(Queues.MAIN)
+        AsyncFunction("pause") { service().pauseToggle() }.runOnQueue(Queues.MAIN)
         AsyncFunction("cancel") { service().cancel() }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("isBingOpen") {
+            RecorderService.current?.isBingForeground() ?: false
+        }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("recordings") {
             storage.recordings().map {
@@ -59,11 +63,6 @@ class ActionRecorderModule : Module() {
     }
 
     private fun service() = checkNotNull(RecorderService.current) { "Enable the recorder's accessibility service first." }
-
-    private fun allowed(target: String) = target != context.packageName &&
-        target !in setOf("com.android.settings", "com.android.systemui", "com.android.permissioncontroller",
-            "com.google.android.permissioncontroller", "com.android.vending", "com.motorola.launcher3",
-            "com.android.launcher3", "com.google.android.apps.nexuslauncher")
 
     private fun checkIdle(allowUnsaved: Boolean = false) {
         val mode = RecorderService.current?.state()?.get("mode")
