@@ -266,14 +266,16 @@ class RecorderService : AccessibilityService() {
             val pkg = rootInActiveWindow?.let { root ->
                 try { root.packageName?.toString() } finally { root.recycle() }
             }
-            if (pkg != null && pkg != packageName && isRecordable(pkg)) {
-                target = pkg
+            if (pkg == null || !isRecordable(pkg)) {
+                showOverlay()
+                return
             }
+            target = pkg
             anchor = ""
             begin = time
             lastCapture = time
             mode = "recording"
-            message = "Recording all gestures on $target."
+            message = "Recording gestures on $target."
             showOverlay()
             return
         }
@@ -317,6 +319,7 @@ class RecorderService : AccessibilityService() {
             return
         }
         check(time - begin <= MAX_SESSION_MS) { "Session time limit reached." }
+        if (target.isEmpty()) return
         inspectScreen(this, target).use { screen ->
             verifyScreen(screen)
             when (mode) {
