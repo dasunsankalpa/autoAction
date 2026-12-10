@@ -31,7 +31,9 @@ class RecorderService : AccessibilityService() {
     }
 
     private data class PendingAction(val step: Step, val settleAt: Long)
-    private data class PendingReplay(val step: Step, val settleAt: Long, val deadline: Long)
+    private class PendingReplay(val step: Step, val deadline: Long) {
+        var settleAt: Long? = null
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     private val store by lazy { RecordingStore(this) }
@@ -119,7 +121,11 @@ class RecorderService : AccessibilityService() {
     internal fun pauseToggle() {
         when (mode) {
             "recording" -> { mode = "paused"; message = "Recording paused."; pauseAt = now() }
-            "paused" -> { nextActionAt += now() - pauseAt; mode = "recording"; message = "Recording resumed." }
+            "paused" -> {
+                nextActionAt += now() - pauseAt
+                mode = if (replay == null) "recording" else "replaying"
+                message = if (replay == null) "Recording resumed." else "Replay resumed."
+            }
             "replaying" -> {
                 if (pendingReplay != null) { pauseRequested = true; message = "Pausing…" }
                 else { pauseAt = now(); pauseRequested = false; mode = "paused"; message = "Replay paused." }
@@ -203,7 +209,6 @@ class RecorderService : AccessibilityService() {
             }
             "replaying" -> {
                 val bingVisible = isBingForeground()
-                Log.d("Replay", "advance: bingVisible=$bingVisible replayIndex=$replayIndex nextActionAt=$nextActionAt time=$time")
                 if (!bingVisible) {
                     val waited = time - begin
                     if (waited > 20_000L) {
@@ -224,65 +229,62 @@ class RecorderService : AccessibilityService() {
 
     private fun advanceReplay(time: Long) {
         val run = checkNotNull(replay)
-        Log.d("Replay", "advanceReplay: index=$replayIndex/${run.steps.size} pendingReplay=${pendingReplay != null} nextActionAt=$nextActionAt time=$time")
         val inFlight = pendingReplay
         if (inFlight != null) {
-            when {
-                time >= inFlight.settleAt -> {
-                    pendingReplay = null
-                    replayIndex++
-                    Log.d("Replay", "step settled, replayIndex now=$replayIndex")
-                    if (replayIndex >= run.steps.size) {
-                        finish("Replay finished. $replayIndex actions replayed.")
-                    } else {
-                        val next = run.steps[replayIndex]
-                        val prevWasClick = inFlight.step.action == "click" || inFlight.step.action == "long_click"
-                        val minDelay = if (prevWasClick) POST_CLICK_WAIT_MS else 100L
-                        nextActionAt = time + next.delay.coerceIn(minDelay, 5000L)
-                        Log.d("Replay", "nextActionAt set: delay=${next.delay} minDelay=$minDelay prevWasClick=$prevWasClick")
-                        message = "Replaying ${replayIndex + 1} of ${run.steps.size}…"
-                        if (pauseRequested) {
-                            pauseAt = now(); pauseRequested = false
-                            mode = "paused"; message = "Replay paused."
-                        }
-                    }
-                }
-                time >= inFlight.deadline -> {
-                    Log.d("Replay", "step timed out, skipping")
-                    pendingReplay = null
-                    replayIndex++
-                    if (replayIndex >= run.steps.size) finish("Replay finished.")
-                    else message = "Skipped ${replayIndex}, continuing…"
-                }
+            val settleAt = inFlight.settleAt
+            if (settleAt == null) {
+                if (time >= inFlight.deadline) failReplayStep("Android did not report a gesture result.")
+                return
+            }
+            if (time < settleAt) return
+
+            pendingReplay = null
+            replayIndex++
+            if (replayIndex >= run.steps.size) {
+                finish("Replay finished. $replayIndex actions replayed.")
+                return
+            }
+            val previousAction = inFlight.step.action
+            val minDelay = if (previousAction == "click" || previousAction == "long_click")
+                POST_CLICK_WAIT_MS else 100L
+            nextActionAt = time + run.steps[replayIndex].delay.coerceIn(minDelay, 5000L)
+            message = "Replaying ${replayIndex + 1} of ${run.steps.size}."
+            if (pauseRequested) {
+                pauseAt = now()
+                pauseRequested = false
+                mode = "paused"
+                message = "Replay paused."
             }
             return
         }
         if (time < nextActionAt) return
         val step = run.steps[replayIndex]
-        Log.d("Replay", "dispatching step $replayIndex: action=${step.action} x=${step.x} y=${step.y} id=${step.id}")
-        val success = when (step.action) {
-            "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
-            "click", "long_click" -> replayGesture(step)
-            "scroll_down", "scroll_up", "scroll_left", "scroll_right" -> replayScrollGesture(step)
-            else -> { replayIndex++; return }
+        val attempt = PendingReplay(step, time + REPLAY_TIMEOUT_MS)
+        pendingReplay = attempt
+        Log.d("Replay", "Step ${replayIndex + 1}: ${step.action}, view=${step.id}")
+        val accepted = when (step.action) {
+            "back" -> performGlobalAction(GLOBAL_ACTION_BACK).also {
+                if (it) attempt.settleAt = now() + SETTLE_MS
+            }
+            "click", "long_click" -> replayGesture(attempt)
+            "scroll_down", "scroll_up", "scroll_left", "scroll_right" -> replayScrollGesture(attempt)
+            else -> false
         }
-        Log.d("Replay", "dispatch result: success=$success")
-        if (success) {
-            pendingReplay = PendingReplay(step, time + SETTLE_MS, time + REPLAY_TIMEOUT_MS)
-        } else {
-            // Failed to dispatch — skip and move on
-            replayIndex++
-            if (replayIndex >= run.steps.size) finish("Replay finished.")
-            else nextActionAt = time + 200L
-        }
+        if (!accepted) failReplayStep("No usable Bing target or Android rejected the action.")
     }
 
-    private fun replayGesture(step: Step): Boolean {
+    private fun failReplayStep(reason: String) {
+        val detail = "Replay stopped at step ${replayIndex + 1}. $reason"
+        Log.w("Replay", detail)
+        finish(detail)
+    }
+
+    private fun replayGesture(attempt: PendingReplay): Boolean {
+        val step = attempt.step
         if (step.x >= 0 && step.y >= 0) {
             val duration = if (step.action == "long_click") 600L else 120L
             val path = Path().apply { moveTo(step.x.toFloat(), step.y.toFloat()) }
-            val stroke = GestureDescription.StrokeDescription(path, 0, duration)
-            return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+            return dispatchReplayGesture(attempt, path, duration)
         }
         if (step.id != null) {
             val root = rootInActiveWindow ?: return false
@@ -291,7 +293,9 @@ class RecorderService : AccessibilityService() {
                 val actionId = if (step.action == "long_click")
                     android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK
                 else android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK
-                return node.performAction(actionId)
+                return node.performAction(actionId).also {
+                    if (it) attempt.settleAt = now() + SETTLE_MS
+                }
             } finally { root.recycle() }
         }
         return false
@@ -302,7 +306,8 @@ class RecorderService : AccessibilityService() {
         return results?.firstOrNull { it.isVisibleToUser && it.isEnabled }
     }
 
-    private fun replayScrollGesture(step: Step): Boolean {
+    private fun replayScrollGesture(attempt: PendingReplay): Boolean {
+        val step = attempt.step
         val metrics = resources.displayMetrics
         val screenH = metrics.heightPixels.toFloat()
         val screenW = metrics.widthPixels.toFloat()
@@ -317,8 +322,23 @@ class RecorderService : AccessibilityService() {
             else           -> arrayOf((cx + dist / 2).coerceAtMost(screenW - 100f), cy, (cx - dist / 2).coerceAtLeast(100f), cy)
         }
         val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 600)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        return dispatchReplayGesture(attempt, path, 600L)
+    }
+
+    private fun dispatchReplayGesture(attempt: PendingReplay, path: Path, duration: Long): Boolean {
+        val stroke = GestureDescription.StrokeDescription(path, 0, duration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription) {
+                if (pendingReplay !== attempt) return
+                Log.d("Replay", "Android completed gesture for step ${replayIndex + 1}")
+                attempt.settleAt = now() + SETTLE_MS
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription) {
+                if (pendingReplay === attempt) failReplayStep("Android cancelled the gesture.")
+            }
+        }, handler)
     }
 
     private fun finishRecording(reason: String) {
