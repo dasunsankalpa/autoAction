@@ -76,10 +76,9 @@ class RecorderService : AccessibilityService() {
     internal fun foregroundPackage(): String? =
         rootInActiveWindow?.let { root -> try { root.packageName?.toString() } finally { root.recycle() } }
 
-    internal fun startRecording(packageName: String) {
+    internal fun startRecording() {
         check(mode == "idle") { "Finish the current session first." }
-        target = packageName
-        // Record all gestures — no screen approval required
+        target = ""
         approvals = setOf("*")
         armUntil = now() + ARM_MS
         mode = "arming_record"

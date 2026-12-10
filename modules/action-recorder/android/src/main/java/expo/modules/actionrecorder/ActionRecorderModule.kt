@@ -27,11 +27,7 @@ class ActionRecorderModule : Module() {
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("startRecording") {
-            // Auto-detect the foreground app — no target selection required
-            val target = service().foregroundPackage()
-                ?: error("Open the app you want to record, then tap Start Recording.")
-            check(allowed(target)) { "System apps cannot be recorded." }
-            service().startRecording(target)
+            service().startRecording()
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("stop") { service().stop() }.runOnQueue(Queues.MAIN)
