@@ -471,7 +471,7 @@ class RecorderService : AccessibilityService() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.BOTTOM
-            bottomMargin = 80
+            y = 80
             horizontalMargin = 0.05f  // 5% each side
         }
         val manager = checkNotNull(getSystemService(WindowManager::class.java))
