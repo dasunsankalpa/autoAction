@@ -14,11 +14,13 @@ internal const val MAX_SESSION_MS = 30 * 60 * 1000L
 internal data class Step(
     val action: String, val id: String?, val widget: String?, val before: String,
     val after: String, val delay: Long, val x: Int = -1, val y: Int = -1,
+    val scrollDirectionKnown: Boolean? = null,
 ) {
     fun json() = JSONObject()
         .put("action", action).put("id", id ?: JSONObject.NULL)
         .put("widget", widget ?: JSONObject.NULL).put("before", before).put("after", after)
         .put("delayMs", delay).put("x", x).put("y", y)
+        .put("scrollDirectionKnown", scrollDirectionKnown ?: JSONObject.NULL)
 
     companion object {
         fun read(json: JSONObject) = Step(
@@ -27,6 +29,7 @@ internal data class Step(
             json.takeUnless { it.isNull("widget") }?.getString("widget"),
             json.optString("before", ""), json.optString("after", ""),
             json.getLong("delayMs"), json.optInt("x", -1), json.optInt("y", -1),
+            json.takeUnless { it.isNull("scrollDirectionKnown") }?.optBoolean("scrollDirectionKnown"),
         )
     }
 }

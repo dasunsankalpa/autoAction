@@ -13,6 +13,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 
@@ -23,6 +24,7 @@ private const val SETTLE_MS = 800L
 private const val REPLAY_TIMEOUT_MS = 8000L
 private const val MAX_STEPS_PER_SECOND = 15
 private const val POST_CLICK_WAIT_MS = 3000L
+private const val WEB_VIEW_CLASS = "android.webkit.WebView"
 
 class RecorderService : AccessibilityService() {
     companion object {
@@ -163,6 +165,13 @@ class RecorderService : AccessibilityService() {
     }
 
     private fun scrollAction(event: AccessibilityEvent): String? {
+        if (event.className?.toString() == WEB_VIEW_CLASS &&
+            event.scrollX == 0 && event.scrollY == 0 &&
+            event.maxScrollX == 0 && event.maxScrollY == 0 &&
+            event.scrollDeltaX in -2..0 && event.scrollDeltaY in -2..0
+        ) {
+            return "scroll_forward"
+        }
         val x = event.scrollDeltaX.takeUnless { it == -1 } ?: 0
         val y = event.scrollDeltaY.takeUnless { it == -1 } ?: 0
         return when {
@@ -188,7 +197,9 @@ class RecorderService : AccessibilityService() {
         if (captured.size >= MAX_STEPS || time - begin > MAX_SESSION_MS) error("Recording limit reached.")
         if (captured.isNotEmpty() && actionTime - lastCapture < 1000 / MAX_STEPS_PER_SECOND) return false
         val delay = actionTime - lastCapture
-        pending = PendingAction(Step(action, selector?.id, selector?.widget, screen, screen, delay, x, y), time + SETTLE_MS)
+        val directionKnown = if (action.startsWith("scroll_")) action != "scroll_forward" else null
+        val step = Step(action, selector?.id, selector?.widget, screen, screen, delay, x, y, directionKnown)
+        pending = PendingAction(step, time + SETTLE_MS)
         lastCapture = actionTime
         message = "Recorded ${captured.size + 1} actions…"
         return true
@@ -267,7 +278,8 @@ class RecorderService : AccessibilityService() {
                 if (it) attempt.settleAt = now() + SETTLE_MS
             }
             "click", "long_click" -> replayGesture(attempt)
-            "scroll_down", "scroll_up", "scroll_left", "scroll_right" -> replayScrollGesture(attempt)
+            "scroll_down", "scroll_up", "scroll_left", "scroll_right", "scroll_forward" ->
+                replayScrollGesture(attempt)
             else -> false
         }
         if (!accepted) failReplayStep("No usable Bing target or Android rejected the action.")
@@ -308,21 +320,86 @@ class RecorderService : AccessibilityService() {
 
     private fun replayScrollGesture(attempt: PendingReplay): Boolean {
         val step = attempt.step
-        val metrics = resources.displayMetrics
-        val screenH = metrics.heightPixels.toFloat()
-        val screenW = metrics.widthPixels.toFloat()
-        // Use center of screen as anchor — always within sa_home_scroll_view bounds
-        val cx = screenW / 2f
-        val cy = screenH / 2f
-        val dist = screenH * 0.45f
-        val (x1, y1, x2, y2) = when (step.action) {
-            "scroll_down"  -> arrayOf(cx, (cy + dist / 2).coerceAtMost(screenH - 100f), cx, (cy - dist / 2).coerceAtLeast(100f))
-            "scroll_up"    -> arrayOf(cx, (cy - dist / 2).coerceAtLeast(100f), cx, (cy + dist / 2).coerceAtMost(screenH - 100f))
-            "scroll_right" -> arrayOf((cx - dist / 2).coerceAtLeast(100f), cy, (cx + dist / 2).coerceAtMost(screenW - 100f), cy)
-            else           -> arrayOf((cx + dist / 2).coerceAtMost(screenW - 100f), cy, (cx - dist / 2).coerceAtLeast(100f), cy)
+        val root = rootInActiveWindow ?: return false
+        val rootBounds = Rect()
+        val webTarget = step.widget == WEB_VIEW_CLASS || step.id == "$BING_PACKAGE:id/edge_web_view"
+        var webBounds: Rect? = null
+        val bounds = try {
+            if (root.packageName?.toString() != BING_PACKAGE) return false
+            root.getBoundsInScreen(rootBounds)
+            if (webTarget || step.id == null || step.action == "scroll_forward") {
+                webBounds = findWebViewBounds(root, rootBounds, step)
+            }
+            val matching = step.id?.let { root.findAccessibilityNodeInfosByViewId(it) }.orEmpty()
+            val targetBounds = try {
+                matching.asSequence().filter { it.isVisibleToUser }.map { node ->
+                    Rect().also(node::getBoundsInScreen)
+                }.firstOrNull { it.intersect(rootBounds) }
+            } finally {
+                matching.forEach(AccessibilityNodeInfo::recycle)
+            }
+            targetBounds ?: webBounds ?: rootBounds
+        } finally {
+            root.recycle()
         }
-        val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
-        return dispatchReplayGesture(attempt, path, 600L)
+        if (bounds.width() < 2 || bounds.height() < 2) return false
+
+        // Older recordings saved the WebView's placeholder delta as scroll_up.
+        val legacyWebScroll = step.scrollDirectionKnown == null && step.action == "scroll_up" &&
+            (webTarget || (step.id == null && webBounds != null))
+        val horizontal = step.action == "scroll_left" || step.action == "scroll_right"
+        val forward = legacyWebScroll || step.action == "scroll_forward" ||
+            step.action == "scroll_down" || step.action == "scroll_right"
+        val min = (if (horizontal) bounds.left else bounds.top).toFloat()
+        val max = (if (horizontal) bounds.right else bounds.bottom).toFloat() - 1f
+        val halfDistance = (max - min) * 0.23f
+        val savedAnchor = (if (horizontal) step.x else step.y).toFloat()
+        val anchor = (savedAnchor.takeIf { it in min..max } ?: (min + max) / 2f)
+            .coerceIn(min + halfDistance, max - halfDistance)
+        val start = anchor + if (forward) halfDistance else -halfDistance
+        val end = anchor + if (forward) -halfDistance else halfDistance
+        val crossAxis = if (horizontal) {
+            step.y.takeIf { it in bounds.top until bounds.bottom } ?: bounds.centerY()
+        } else {
+            step.x.takeIf { it in bounds.left until bounds.right } ?: bounds.centerX()
+        }.toFloat()
+        val path = Path().apply {
+            if (horizontal) {
+                moveTo(start, crossAxis)
+                lineTo(end, crossAxis)
+            } else {
+                moveTo(crossAxis, start)
+                lineTo(crossAxis, end)
+            }
+        }
+        Log.d("Replay", "Swipe ${step.action} from $start to $end at $crossAxis in $bounds (axis=${if (horizontal) "x" else "y"})")
+        return dispatchReplayGesture(attempt, path, 450L)
+    }
+
+    private fun findWebViewBounds(root: AccessibilityNodeInfo, window: Rect, step: Step): Rect? {
+        val nodes = mutableListOf(root)
+        var largest: Rect? = null
+        try {
+            var index = 0
+            while (index < nodes.size) {
+                val node = nodes[index++]
+                if (node.className?.toString() == WEB_VIEW_CLASS && node.isVisibleToUser) {
+                    val bounds = Rect().also(node::getBoundsInScreen)
+                    if (bounds.intersect(window)) {
+                        if (bounds.contains(step.x, step.y)) return bounds
+                        val previous = largest
+                        if (previous == null || bounds.width() * bounds.height() > previous.width() * previous.height()) {
+                            largest = bounds
+                        }
+                    }
+                }
+                val remaining = (128 - nodes.size).coerceAtLeast(0)
+                repeat(minOf(node.childCount, remaining)) { child -> node.getChild(child)?.let(nodes::add) }
+            }
+            return largest
+        } finally {
+            for (index in 1 until nodes.size) nodes[index].recycle()
+        }
     }
 
     private fun dispatchReplayGesture(attempt: PendingReplay, path: Path, duration: Long): Boolean {
