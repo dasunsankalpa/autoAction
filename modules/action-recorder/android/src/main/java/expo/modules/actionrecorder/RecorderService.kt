@@ -13,7 +13,6 @@ import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 
@@ -169,21 +168,6 @@ class RecorderService : AccessibilityService() {
         }
     }
 
-    private fun actionId(node: AccessibilityNodeInfo, action: String): Int? {
-        val ids = when (action) {
-            "click" -> listOf(AccessibilityNodeInfo.ACTION_CLICK)
-            "long_click" -> listOf(AccessibilityNodeInfo.ACTION_LONG_CLICK)
-            "scroll_up" -> listOf(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id,
-                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-            "scroll_down" -> listOf(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id,
-                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            "scroll_left" -> listOf(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id)
-            "scroll_right" -> listOf(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id)
-            else -> emptyList()
-        }
-        return ids.firstOrNull { id -> node.actionList.any { it.id == id } }
-    }
-
     private fun enqueue(action: String, selector: Target?, screen: String, actionTime: Long = now(), x: Int = -1, y: Int = -1): Boolean {
         val time = now()
         if (actionTime < lastCapture || actionTime > time) return false
@@ -219,20 +203,19 @@ class RecorderService : AccessibilityService() {
             }
             "replaying" -> {
                 if (!isBingForeground()) {
-                    // Still waiting for Bing to appear — extend deadline
                     if (time - begin > 15_000L) finish("Bing did not open. Install Microsoft Bing and retry.")
                     else message = "Waiting for Bing… (${(15 - (time - begin) / 1000)}s)"
                     showOverlay()
                     return
                 }
-                inspectScreen(this, BING_PACKAGE).use { screen -> advanceReplay(screen, time) }
+                advanceReplay(time)
                 showOverlay()
             }
             "paused" -> showOverlay()
         }
     }
 
-    private fun advanceReplay(screen: SafeScreen, time: Long) {
+    private fun advanceReplay(time: Long) {
         val run = checkNotNull(replay)
         val inFlight = pendingReplay
         if (inFlight != null) {
@@ -243,7 +226,7 @@ class RecorderService : AccessibilityService() {
                     finish("Replay finished. $replayIndex actions replayed.")
                 } else {
                     val next = run.steps[replayIndex]
-                    nextActionAt = maxOf(time, inFlight.settleAt - SETTLE_MS + next.delay)
+                    nextActionAt = maxOf(time, inFlight.settleAt + next.delay.coerceAtLeast(200L))
                     if (pauseRequested) {
                         pauseAt = now(); pauseRequested = false
                         mode = "paused"; message = "Replay paused."
@@ -251,8 +234,12 @@ class RecorderService : AccessibilityService() {
                         message = "Replaying ${replayIndex + 1} of ${run.steps.size}…"
                     }
                 }
-            } else {
-                check(time < inFlight.deadline) { "Replay action timed out." }
+            } else if (time >= inFlight.deadline) {
+                // Timed out — skip this action and continue
+                pendingReplay = null
+                replayIndex++
+                if (replayIndex >= run.steps.size) finish("Replay finished with some skipped actions.")
+                else message = "Skipped action $replayIndex, continuing…"
             }
             return
         }
@@ -261,11 +248,17 @@ class RecorderService : AccessibilityService() {
         val success = when (step.action) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "click", "long_click" -> replayGesture(step)
-            "scroll_down", "scroll_up", "scroll_left", "scroll_right" -> replayScroll(step, screen)
-            else -> false
+            "scroll_down", "scroll_up", "scroll_left", "scroll_right" -> replayScrollGesture(step)
+            else -> true // unknown action — skip silently
         }
-        if (!success) { replayIndex++; message = "Skipped action ${replayIndex}."; return }
+        message = "Replaying ${replayIndex + 1} of ${run.steps.size}…"
         pendingReplay = PendingReplay(step, time + SETTLE_MS, time + REPLAY_TIMEOUT_MS)
+        if (!success) {
+            // Dispatch failed — move on immediately
+            pendingReplay = null
+            replayIndex++
+            if (replayIndex >= run.steps.size) finish("Replay finished.")
+        }
     }
 
     private fun replayGesture(step: Step): Boolean {
@@ -276,25 +269,17 @@ class RecorderService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun replayScroll(step: Step, screen: SafeScreen): Boolean {
-        // Try view ID first (fallback), then coordinates (primary)
-        if (step.id != null && step.widget != null) {
-            val node = screen.unique(Target(step.id, step.widget))
-            if (node != null) {
-                val action = actionId(node, step.action)
-                if (action != null) return node.performAction(action)
-            }
-        }
+    private fun replayScrollGesture(step: Step): Boolean {
         if (step.x < 0 || step.y < 0) return false
-        val cx = step.x.toFloat(); val cy = step.y.toFloat(); val dist = 400f
+        val cx = step.x.toFloat(); val cy = step.y.toFloat(); val dist = 500f
         val (x1, y1, x2, y2) = when (step.action) {
-            "scroll_down"  -> arrayOf(cx, cy - dist / 2, cx, cy + dist / 2)
-            "scroll_up"    -> arrayOf(cx, cy + dist / 2, cx, cy - dist / 2)
+            "scroll_down"  -> arrayOf(cx, cy + dist / 2, cx, cy - dist / 2)
+            "scroll_up"    -> arrayOf(cx, cy - dist / 2, cx, cy + dist / 2)
             "scroll_right" -> arrayOf(cx - dist / 2, cy, cx + dist / 2, cy)
             else           -> arrayOf(cx + dist / 2, cy, cx - dist / 2, cy)
         }
         val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 300)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 400)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
