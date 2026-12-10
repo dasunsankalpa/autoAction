@@ -28,7 +28,7 @@ export default {
         ? 'com.authorizedtesting.actionrecorder.dev'
         : 'com.authorizedtesting.actionrecorder',
       allowBackup: false,
-      versionCode: 2,
+      versionCode: 3,
       blockedPermissions,
     },
     extra: {
