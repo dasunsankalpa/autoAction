@@ -190,9 +190,9 @@ class RecorderService : AccessibilityService() {
 
     private fun advance() {
         val time = now()
-        check(time - begin <= MAX_SESSION_MS) { "Session time limit reached." }
         when (mode) {
             "recording" -> {
+                if (time - begin > MAX_SESSION_MS) { finish("Session time limit reached."); return }
                 val action = pending
                 if (action != null && time >= action.settleAt) {
                     captured.add(action.step)
@@ -202,12 +202,19 @@ class RecorderService : AccessibilityService() {
                 showOverlay()
             }
             "replaying" -> {
-                if (!isBingForeground()) {
-                    if (time - begin > 15_000L) finish("Bing did not open. Install Microsoft Bing and retry.")
-                    else message = "Waiting for Bing… (${(15 - (time - begin) / 1000)}s)"
-                    showOverlay()
+                val bingVisible = isBingForeground()
+                Log.d("Replay", "advance: bingVisible=$bingVisible replayIndex=$replayIndex nextActionAt=$nextActionAt time=$time")
+                if (!bingVisible) {
+                    val waited = time - begin
+                    if (waited > 20_000L) {
+                        finish("Bing did not open after 20s. Please open Bing manually and try again.")
+                    } else {
+                        message = "Waiting for Bing… (${(20 - waited / 1000)}s)"
+                        showOverlay()
+                    }
                     return
                 }
+                // Bing is visible — run replay
                 advanceReplay(time)
                 showOverlay()
             }
@@ -217,47 +224,53 @@ class RecorderService : AccessibilityService() {
 
     private fun advanceReplay(time: Long) {
         val run = checkNotNull(replay)
+        Log.d("Replay", "advanceReplay: index=$replayIndex/${run.steps.size} pendingReplay=${pendingReplay != null} nextActionAt=$nextActionAt time=$time")
         val inFlight = pendingReplay
         if (inFlight != null) {
-            if (time >= inFlight.settleAt) {
-                pendingReplay = null
-                replayIndex++
-                if (replayIndex == run.steps.size) {
-                    finish("Replay finished. $replayIndex actions replayed.")
-                } else {
-                    val next = run.steps[replayIndex]
-                    nextActionAt = maxOf(time, inFlight.settleAt + next.delay.coerceAtLeast(200L))
-                    if (pauseRequested) {
-                        pauseAt = now(); pauseRequested = false
-                        mode = "paused"; message = "Replay paused."
+            when {
+                time >= inFlight.settleAt -> {
+                    pendingReplay = null
+                    replayIndex++
+                    Log.d("Replay", "step settled, replayIndex now=$replayIndex")
+                    if (replayIndex >= run.steps.size) {
+                        finish("Replay finished. $replayIndex actions replayed.")
                     } else {
+                        val next = run.steps[replayIndex]
+                        nextActionAt = time + next.delay.coerceIn(100L, 3000L)
                         message = "Replaying ${replayIndex + 1} of ${run.steps.size}…"
+                        if (pauseRequested) {
+                            pauseAt = now(); pauseRequested = false
+                            mode = "paused"; message = "Replay paused."
+                        }
                     }
                 }
-            } else if (time >= inFlight.deadline) {
-                // Timed out — skip this action and continue
-                pendingReplay = null
-                replayIndex++
-                if (replayIndex >= run.steps.size) finish("Replay finished with some skipped actions.")
-                else message = "Skipped action $replayIndex, continuing…"
+                time >= inFlight.deadline -> {
+                    Log.d("Replay", "step timed out, skipping")
+                    pendingReplay = null
+                    replayIndex++
+                    if (replayIndex >= run.steps.size) finish("Replay finished.")
+                    else message = "Skipped ${replayIndex}, continuing…"
+                }
             }
             return
         }
-        val step = run.steps[replayIndex]
         if (time < nextActionAt) return
+        val step = run.steps[replayIndex]
+        Log.d("Replay", "dispatching step $replayIndex: action=${step.action} x=${step.x} y=${step.y} id=${step.id}")
         val success = when (step.action) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "click", "long_click" -> replayGesture(step)
             "scroll_down", "scroll_up", "scroll_left", "scroll_right" -> replayScrollGesture(step)
-            else -> true // unknown action — skip silently
+            else -> { replayIndex++; return }
         }
-        message = "Replaying ${replayIndex + 1} of ${run.steps.size}…"
-        pendingReplay = PendingReplay(step, time + SETTLE_MS, time + REPLAY_TIMEOUT_MS)
-        if (!success) {
-            // Dispatch failed — move on immediately
-            pendingReplay = null
+        Log.d("Replay", "dispatch result: success=$success")
+        if (success) {
+            pendingReplay = PendingReplay(step, time + SETTLE_MS, time + REPLAY_TIMEOUT_MS)
+        } else {
+            // Failed to dispatch — skip and move on
             replayIndex++
             if (replayIndex >= run.steps.size) finish("Replay finished.")
+            else nextActionAt = time + 200L
         }
     }
 
