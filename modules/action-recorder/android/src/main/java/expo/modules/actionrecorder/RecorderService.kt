@@ -85,14 +85,13 @@ class RecorderService : AccessibilityService() {
 
     internal fun startReplay(recording: Recording) {
         check(mode == "idle") { "Finish the current session first." }
-        check(isBingForeground()) { "Open Microsoft Bing first, then tap Replay." }
         replay = recording
         replayIndex = 0
         pauseRequested = false
         begin = now()
-        nextActionAt = begin + (recording.steps.firstOrNull()?.delay ?: 0L)
+        nextActionAt = begin + 2000L  // 2s grace for Bing to appear
         mode = "replaying"
-        message = "Replaying ${recording.steps.size} actions in Bing…"
+        message = "Open Bing — replay starts automatically when Bing is visible."
         showOverlay()
     }
 

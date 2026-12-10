@@ -153,15 +153,14 @@ export default function App() {
         ]);
       return;
     }
-    const bingOpen = await recorder.isBingOpen();
-    if (!bingOpen) {
-      Alert.alert("Open Bing first",
-        "Microsoft Bing must be open and visible before replay can start.", [
-          { text: "OK", style: "cancel" },
-        ]);
-      return;
-    }
-    run(() => recorder.replay(item.id));
+    Alert.alert(
+      "Starting replay",
+      "Switch to Microsoft Bing after tapping Start. Replay begins automatically when Bing is visible.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Start", onPress: () => run(() => recorder.replay(item.id)) },
+      ]
+    );
   }
 
   function handleStop() { run(() => recorder.stop()); }
