@@ -19,7 +19,7 @@ import android.widget.LinearLayout
 internal const val BING_PACKAGE = "com.microsoft.bing"
 
 private const val CHECK_MS = 180L
-private const val SETTLE_MS = 800L
+private const val SETTLE_MS = 200L
 private const val REPLAY_TIMEOUT_MS = 8000L
 private const val MAX_STEPS_PER_SECOND = 15
 
@@ -262,11 +262,30 @@ class RecorderService : AccessibilityService() {
     }
 
     private fun replayGesture(step: Step): Boolean {
-        if (step.x < 0 || step.y < 0) return false
-        val duration = if (step.action == "long_click") 600L else 50L
-        val path = Path().apply { moveTo(step.x.toFloat(), step.y.toFloat()) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, duration)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        // Primary: coordinate-based gesture
+        if (step.x >= 0 && step.y >= 0) {
+            val duration = if (step.action == "long_click") 600L else 50L
+            val path = Path().apply { moveTo(step.x.toFloat(), step.y.toFloat()) }
+            val stroke = GestureDescription.StrokeDescription(path, 0, duration)
+            return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        }
+        // Fallback: find node by view ID and perform action
+        if (step.id != null && step.widget != null) {
+            val root = rootInActiveWindow ?: return false
+            try {
+                val node = findNode(root, step.id) ?: return false
+                val actionId = if (step.action == "long_click")
+                    android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK
+                else android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK
+                return node.performAction(actionId)
+            } finally { root.recycle() }
+        }
+        return false
+    }
+
+    private fun findNode(root: android.view.accessibility.AccessibilityNodeInfo, viewId: String): android.view.accessibility.AccessibilityNodeInfo? {
+        val results = root.findAccessibilityNodeInfosByViewId(viewId)
+        return results?.firstOrNull { it.isVisibleToUser && it.isEnabled }
     }
 
     private fun replayScrollGesture(step: Step): Boolean {
@@ -356,7 +375,8 @@ class RecorderService : AccessibilityService() {
                 chip("⏸", 0xFF_195847.toInt(), ::pauseToggle)
                 chip("⏹", 0xFF_7a3010.toInt(), ::stop)
             }
-            else -> chip("✕ Close", 0xFF_5a1a1a.toInt(), ::cancel)
+            // idle/unsaved — no overlay
+            else -> return
         }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,

@@ -47,11 +47,25 @@ internal data class Recording(val id: String, val name: String, val target: Stri
 
 internal class RecordingStore(context: Context) {
     private val file = AtomicFile(File(context.filesDir, "bing-recorder.json"))
+    private val legacyFile = File(context.filesDir, "action-recorder.json")
 
-    private fun read(): JSONObject = try {
-        JSONObject(String(file.readFully(), Charsets.UTF_8))
-    } catch (_: java.io.FileNotFoundException) {
-        JSONObject().put("recordings", JSONArray())
+    private fun read(): JSONObject {
+        // Migrate from old file on first read
+        if (!file.baseFile.exists() && legacyFile.exists()) {
+            try {
+                val legacy = JSONObject(legacyFile.readText())
+                val recordings = legacy.optJSONArray("recordings") ?: return JSONObject().put("recordings", org.json.JSONArray())
+                val migrated = JSONObject().put("recordings", recordings)
+                val stream = file.startWrite()
+                stream.write(migrated.toString().toByteArray(Charsets.UTF_8))
+                file.finishWrite(stream)
+            } catch (_: Exception) {}
+        }
+        return try {
+            JSONObject(String(file.readFully(), Charsets.UTF_8))
+        } catch (_: java.io.FileNotFoundException) {
+            JSONObject().put("recordings", org.json.JSONArray())
+        }
     }
 
     private fun edit(update: (JSONObject) -> Unit) {
