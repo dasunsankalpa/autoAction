@@ -4,8 +4,8 @@
   "private": true,
   "main": "index.js",
   "scripts": {
-    "start": "expo start --localhost",
-    "start:dev": "APP_VARIANT=development expo start --localhost",
+    "start": "node init && expo start --localhost",
+    "start:dev": "node init && APP_VARIANT=development expo start --localhost",
     "prebuild:android": "expo prebuild --platform android --no-install",
     "prebuild:dev": "APP_VARIANT=development expo prebuild --platform android --clean --no-install"
   },

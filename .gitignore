@@ -8,3 +8,4 @@ credentials.json
 app.json
 .gradle/
 **/.gradle/
+config.bat
