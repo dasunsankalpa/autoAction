@@ -19,7 +19,7 @@ import android.widget.LinearLayout
 internal const val BING_PACKAGE = "com.microsoft.bing"
 
 private const val CHECK_MS = 180L
-private const val SETTLE_MS = 300L
+private const val SETTLE_MS = 800L
 private const val REPLAY_TIMEOUT_MS = 8000L
 private const val MAX_STEPS_PER_SECOND = 15
 private const val POST_CLICK_WAIT_MS = 3000L
@@ -303,67 +303,22 @@ class RecorderService : AccessibilityService() {
     }
 
     private fun replayScrollGesture(step: Step): Boolean {
-        // First try: accessibility scroll action on the target node (works reliably in WebViews)
-        val nodeId = step.id
-        if (nodeId != null) {
-            val root = rootInActiveWindow
-            if (root != null) {
-                try {
-                    val node = findNode(root, nodeId)
-                    if (node != null) {
-                        val actionId = when (step.action) {
-                            "scroll_down", "scroll_right" -> android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                            else -> android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                        }
-                        if (node.performAction(actionId)) return true
-                    }
-                } finally { root.recycle() }
-            }
-        }
-        // Fallback: find any scrollable node on screen and scroll it
-        val root2 = rootInActiveWindow
-        if (root2 != null) {
-            try {
-                val scrollable = findScrollableNode(root2)
-                if (scrollable != null) {
-                    val actionId = when (step.action) {
-                        "scroll_down", "scroll_right" -> android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                        else -> android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                    }
-                    if (scrollable.performAction(actionId)) return true
-                }
-            } finally { root2.recycle() }
-        }
-        // Last resort: coordinate-based swipe gesture
-        if (step.x < 0 || step.y < 0) return false
         val metrics = resources.displayMetrics
         val screenH = metrics.heightPixels.toFloat()
         val screenW = metrics.widthPixels.toFloat()
-        val cx = step.x.toFloat().coerceIn(50f, screenW - 50f)
-        val cy = step.y.toFloat().coerceIn(50f, screenH - 50f)
-        val dist = screenH * 0.4f
+        // Use center of screen as anchor — always within sa_home_scroll_view bounds
+        val cx = screenW / 2f
+        val cy = screenH / 2f
+        val dist = screenH * 0.45f
         val (x1, y1, x2, y2) = when (step.action) {
-            "scroll_down"  -> arrayOf(cx, (cy + dist / 2).coerceAtMost(screenH - 50f), cx, (cy - dist / 2).coerceAtLeast(50f))
-            "scroll_up"    -> arrayOf(cx, (cy - dist / 2).coerceAtLeast(50f), cx, (cy + dist / 2).coerceAtMost(screenH - 50f))
-            "scroll_right" -> arrayOf((cx - dist / 2).coerceAtLeast(50f), cy, (cx + dist / 2).coerceAtMost(screenW - 50f), cy)
-            else           -> arrayOf((cx + dist / 2).coerceAtMost(screenW - 50f), cy, (cx - dist / 2).coerceAtLeast(50f), cy)
+            "scroll_down"  -> arrayOf(cx, (cy + dist / 2).coerceAtMost(screenH - 100f), cx, (cy - dist / 2).coerceAtLeast(100f))
+            "scroll_up"    -> arrayOf(cx, (cy - dist / 2).coerceAtLeast(100f), cx, (cy + dist / 2).coerceAtMost(screenH - 100f))
+            "scroll_right" -> arrayOf((cx - dist / 2).coerceAtLeast(100f), cy, (cx + dist / 2).coerceAtMost(screenW - 100f), cy)
+            else           -> arrayOf((cx + dist / 2).coerceAtMost(screenW - 100f), cy, (cx - dist / 2).coerceAtLeast(100f), cy)
         }
         val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 700)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 600)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
-    }
-
-    private fun findScrollableNode(root: android.view.accessibility.AccessibilityNodeInfo): android.view.accessibility.AccessibilityNodeInfo? {
-        val queue = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
-        queue.add(root)
-        var checked = 0
-        while (queue.isNotEmpty() && checked < 200) {
-            val node = queue.removeFirst()
-            checked++
-            if (node.isScrollable && node.isVisibleToUser) return node
-            repeat(node.childCount) { i -> node.getChild(i)?.let { queue.add(it) } }
-        }
-        return null
     }
 
     private fun finishRecording(reason: String) {
