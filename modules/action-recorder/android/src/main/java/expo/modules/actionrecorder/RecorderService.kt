@@ -27,6 +27,7 @@ private const val REPLAY_TIMEOUT_MS = 8000L
 private const val MAX_STEPS_PER_SECOND = 15
 private const val POST_CLICK_WAIT_MS = 3000L
 private const val WEB_VIEW_CLASS = "android.webkit.WebView"
+private const val BING_HOME_ACTIVITY = "com.microsoft.sapphire.app.main.MainSapphireActivity"
 
 class RecorderService : AccessibilityService() {
     companion object {
@@ -37,6 +38,7 @@ class RecorderService : AccessibilityService() {
     private class PendingReplay(val step: Step, val deadline: Long) {
         var settleAt: Long? = null
     }
+    private data class BingWindow(val id: Int, val activity: String, val openedAt: Long)
 
     private val handler = Handler(Looper.getMainLooper())
     private val store by lazy { RecordingStore(this) }
@@ -48,6 +50,9 @@ class RecorderService : AccessibilityService() {
     private var lastCapture = 0L
     private var scrollBurstUntil = 0L
     private var lastOverlayBackAt = -1L
+    private var lastExplicitBackAt = -1L
+    private var lastClickAt = -1L
+    private val bingWindows = mutableListOf<BingWindow>()
     private val captured = mutableListOf<Step>()
     private var replay: Recording? = null
     private var replayIndex = 0
@@ -94,6 +99,9 @@ class RecorderService : AccessibilityService() {
         lastCapture = recordingStartedAt
         scrollBurstUntil = 0L
         lastOverlayBackAt = -1L
+        lastExplicitBackAt = -1L
+        lastClickAt = -1L
+        bingWindows.clear()
         mode = "recording"
         message = "Recording Bing gestures. Open Bing to start capturing."
         setBackCapture(true)
@@ -165,6 +173,12 @@ class RecorderService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            (mode == "recording" || (mode == "paused" && replay == null))
+        ) {
+            trackBingWindow(event)
+            return
+        }
         if (event.packageName?.toString() != BING_PACKAGE) return
         if (mode != "recording") return
 
@@ -192,6 +206,38 @@ class RecorderService : AccessibilityService() {
         } catch (error: RuntimeException) {
             Log.w("RecorderService", "Could not read a Bing accessibility event.", error)
         }
+    }
+
+    private fun trackBingWindow(event: AccessibilityEvent) {
+        val activity = event.className?.toString() ?: return
+        if (!activity.endsWith("Activity")) return
+        if (event.packageName?.toString() != BING_PACKAGE) {
+            bingWindows.clear()
+            return
+        }
+        val time = event.eventTime
+        val window = BingWindow(event.windowId, activity, time)
+        val current = bingWindows.lastOrNull()
+        if (current != null && current.id == window.id && current.activity == activity) return
+
+        val earlier = bingWindows.indexOfLast { it.id == window.id && it.activity == activity }
+        val returningHome = current != null && current.activity != BING_HOME_ACTIVITY &&
+            activity == BING_HOME_ACTIVITY
+        if (earlier >= 0 || returningHome) {
+            val alreadyRecordedBack = current != null && lastExplicitBackAt >= current.openedAt &&
+                time - lastExplicitBackAt in 0L..1500L
+            val clickedInCurrentWindow = current != null && lastClickAt >= current.openedAt &&
+                time - lastClickAt in 0L..800L
+            if (mode == "recording" && !alreadyRecordedBack && !clickedInCurrentWindow &&
+                enqueue("back", null, BING_PACKAGE, maxOf(time, lastCapture))
+            ) {
+                Log.d("RecorderService", "Recorded Back from Bing window return")
+            }
+            if (earlier >= 0) bingWindows.subList(earlier, bingWindows.size).clear()
+            else bingWindows.clear()
+        }
+        if (bingWindows.size == 16) bingWindows.removeAt(0)
+        bingWindows.add(window)
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -225,6 +271,7 @@ class RecorderService : AccessibilityService() {
             lastOverlayBackAt = time
         }
         if (enqueue("back", null, BING_PACKAGE, time)) {
+            lastExplicitBackAt = time
             Log.d("RecorderService", "Recorded Back from ${if (fromOverlay) "overlay" else "Android"}")
         }
     }
@@ -265,6 +312,7 @@ class RecorderService : AccessibilityService() {
         captured.add(Step(action, selector?.id, selector?.widget, screen, screen, delay, x, y, directionKnown))
         scrollBurstUntil = if (isScroll) time + SETTLE_MS else 0L
         lastCapture = actionTime
+        if (action == "click" || action == "long_click") lastClickAt = actionTime
         message = "Recorded ${captured.size} actions."
         return true
     }
