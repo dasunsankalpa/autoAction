@@ -28,16 +28,11 @@ function formatDuration(ms) {
 
 export default function App() {
   const [state, setState] = useState(initial);
-  const [apps, setApps] = useState([]);
-  const [target, setTarget] = useState(null);
-  const [approved, setApproved] = useState(0);
   const [recordings, setRecordings] = useState([]);
-  const [chooser, setChooser] = useState(false);
   const [rename, setRename] = useState(null);
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [showSettings, setShowSettings] = useState(false);
   const [showPanel, setShowPanel] = useState(false);
   const [onboarded, setOnboarded] = useState(false);
   const [recordStart, setRecordStart] = useState(null);
@@ -45,7 +40,6 @@ export default function App() {
 
   const operation = useRef(false);
   const lastMode = useRef("idle");
-  const currentTarget = useRef(null);
   const panPos = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
 
   const panResponder = useRef(PanResponder.create({
@@ -59,6 +53,7 @@ export default function App() {
   const paused = state.mode === "paused";
   const unsaved = state.mode === "unsaved";
   const playing = state.mode === "replaying" || paused;
+  const active = recording || paused || playing || unsaved;
 
   // Duration timer
   useEffect(() => {
@@ -72,14 +67,15 @@ export default function App() {
     }
   }, [recording, recordStart]);
 
+  // Show panel whenever a session is active (even if app is backgrounded)
+  useEffect(() => {
+    if (active) setShowPanel(true);
+    if (idle && lastMode.current !== "idle") setShowPanel(false);
+  }, [active, idle]);
+
   async function refreshList() {
-    const packageName = currentTarget.current;
-    const [list, count] = await Promise.all([
-      recorder.recordings(),
-      packageName ? recorder.approvalCount(packageName) : 0,
-    ]);
+    const list = await recorder.recordings();
     setRecordings(list);
-    if (packageName === currentTarget.current) setApproved(count);
   }
 
   useEffect(() => {
@@ -97,7 +93,6 @@ export default function App() {
           lastMode.current = status.mode;
           if (status.mode === "idle" || status.mode === "unsaved") {
             await refreshList();
-            if (status.mode === "idle") setShowPanel(false);
           }
         }
       } catch (f) {
@@ -136,26 +131,6 @@ export default function App() {
     }
   }
 
-  function choose(app) {
-    currentTarget.current = app.id;
-    setTarget(app);
-    setApproved(0);
-    setChooser(false);
-    void run(refreshList);
-  }
-
-  function approve() {
-    if (!target) return;
-    Alert.alert(
-      "Approve test screens",
-      "Only approve screens containing test data. Skip login, payment, account, and custom PIN screens.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Continue", onPress: () => run(() => recorder.approveScreens(target.id)) },
-      ]
-    );
-  }
-
   function remove(item) {
     Alert.alert("Delete recording", `Permanently delete "${item.name}"?`, [
       { text: "Cancel", style: "cancel" },
@@ -163,44 +138,32 @@ export default function App() {
     ]);
   }
 
-  function handleStartRecording() {
-    if (!target || !approved) {
-      Alert.alert(
-        "Setup required",
-        "Choose a test app and approve at least one screen in Settings before recording.",
-        [
-          { text: "Open Settings", onPress: () => setShowSettings(true) },
-          { text: "Cancel", style: "cancel" },
-        ]
-      );
+  async function handleStartRecording() {
+    if (!state.connected) {
+      Alert.alert("Accessibility service required", "Enable Action Recorder in Accessibility Settings first.", [
+        { text: "Open Settings", onPress: () => run(recorder.openSettings) },
+        { text: "Cancel", style: "cancel" },
+      ]);
       return;
     }
     panPos.setValue({ x: 0, y: 0 });
     panPos.setOffset({ x: 0, y: 0 });
     setShowPanel(true);
-    run(() => recorder.startRecording(target.id));
+    run(() => recorder.startRecording());
   }
 
   function handleStop() {
     run(async () => {
       await recorder.stop();
-      setShowPanel(false);
     });
   }
 
-  function handleClose() {
-    if (recording || paused) {
-      Alert.alert("Close panel", "Recording is in progress. Stop and save first, or discard?", [
-        { text: "Keep recording", style: "cancel" },
-        { text: "Stop and save", onPress: handleStop },
-        { text: "Discard", style: "destructive", onPress: () => { run(recorder.stop); setShowPanel(false); } },
-      ]);
-    } else {
-      setShowPanel(false);
-    }
+  function handleCancel() {
+    Alert.alert("Cancel recording", "Discard all captured actions?", [
+      { text: "Keep recording", style: "cancel" },
+      { text: "Discard", style: "destructive", onPress: () => run(async () => { await recorder.cancel(); }) },
+    ]);
   }
-
-  const canRecord = !!recorder && !!state.connected && !!approved && !!target;
 
   // Show onboarding until accessibility service is connected
   if (recorder && !state.connected && !onboarded) {
@@ -222,7 +185,7 @@ export default function App() {
           <Button label="Open Accessibility Settings"
             onPress={() => {
               if (recorder) run(recorder.openSettings);
-              else Linking.sendIntent('android.settings.ACCESSIBILITY_SETTINGS');
+              else Linking.sendIntent("android.settings.ACCESSIBILITY_SETTINGS");
             }} />
           <Button label="I already enabled it" secondary onPress={() => setOnboarded(true)} />
         </View>
@@ -235,17 +198,16 @@ export default function App() {
       <StatusBar barStyle="light-content" backgroundColor="#132723" />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
 
-        <Text style={styles.heading}>Mine</Text>
-        <Text style={styles.subheading}>Record and replay supported actions in approved Android test screens.</Text>
+        <Text style={styles.heading}>Action Recorder</Text>
+        <Text style={styles.subheading}>Records all gestures on any screen automatically.</Text>
 
         {!recorder ? (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Native build required</Text>
-            <Text style={styles.copy}>Open an Android build containing the Action Recorder module to record and replay.</Text>
+            <Text style={styles.copy}>Open an Android build containing the Action Recorder module.</Text>
           </View>
         ) : (
           <>
-            {/* Status banner */}
             {(error || !state.connected) && (
               <View style={styles.banner}>
                 <Text style={styles.bannerText}>{error || state.message}</Text>
@@ -255,66 +217,24 @@ export default function App() {
               </View>
             )}
 
-            {/* Start Recording */}
             <View style={styles.card}>
               <Text style={styles.cardTitle}>
-                {target ? `${target.label}` : "No test app selected"}
+                {recording ? "Recording in progress…" : paused ? "Paused" : playing ? "Replaying…" : "Ready to record"}
               </Text>
-              {target && (
-                <Text style={styles.copy}>
-                  {approved} approved {approved === 1 ? "screen" : "screens"}
-                </Text>
-              )}
+              <Text style={styles.copy}>
+                {active ? state.message : "Tap Start Recording, then use any app. All gestures are captured automatically."}
+              </Text>
               <Button
-                label="Start Recording"
-                disabled={busy || !idle || playing || recording}
+                label={active ? "Recording active — use controls below" : "Start Recording"}
+                disabled={busy || !idle || playing || recording || !state.connected}
                 onPress={handleStartRecording}
               />
-              {!canRecord && idle && (
-                <Text style={styles.hint}>
-                  {!state.connected
-                    ? "Enable the accessibility service first."
-                    : !target
-                    ? "Choose a test app in Settings."
-                    : "Approve at least one screen in Settings."}
-                </Text>
-              )}
             </View>
-
-            {/* Settings section */}
-            <Pressable style={styles.sectionRow} onPress={() => setShowSettings(v => !v)}>
-              <Text style={styles.section}>Settings</Text>
-              <Text style={styles.chevron}>{showSettings ? "▲" : "▼"}</Text>
-            </Pressable>
-
-            {showSettings && (
-              <View style={styles.card}>
-                <Text style={styles.cardTitle}>Test app</Text>
-                <Text style={styles.copy}>{target ? `${target.label} · ${target.id}` : "No app selected"}</Text>
-                <View style={styles.row}>
-                  <Button label="Choose test app" secondary disabled={!idle || busy}
-                    onPress={() => run(async () => { setApps(await recorder.apps()); setChooser(true); })} />
-                  <Button label="Approve screens" secondary disabled={!target || !state.connected || !idle || busy}
-                    onPress={approve} />
-                </View>
-                {!!approved && (
-                  <Button label="Forget approved screens" secondary disabled={!idle || busy}
-                    onPress={() => Alert.alert(
-                      "Forget approved screens",
-                      "This app will need fresh screen approval before recording or replay.",
-                      [
-                        { text: "Cancel", style: "cancel" },
-                        { text: "Forget", onPress: () => run(() => recorder.forgetScreens(target.id)) },
-                      ]
-                    )} />
-                )}
-              </View>
-            )}
 
             {/* Saved recordings */}
             <Text style={styles.section}>Saved recordings</Text>
             {recordings.length === 0 && (
-              <Text style={styles.subheading}>Verified actions appear here after you stop recording.</Text>
+              <Text style={styles.subheading}>Recordings appear here after you stop.</Text>
             )}
             {recordings.map(item => (
               <View style={styles.card} key={item.id}>
@@ -334,15 +254,15 @@ export default function App() {
         )}
       </ScrollView>
 
-      {/* Floating control panel */}
+      {/* Floating control panel — always on top, draggable */}
       {showPanel && (
         <Animated.View style={[styles.panel, { transform: panPos.getTranslateTransform() }]}>
           <View style={styles.panelHandle} {...panResponder.panHandlers}>
-            <Text style={styles.panelTitle}>● Recording</Text>
+            <Text style={styles.panelTitle}>{recording ? "● REC" : paused ? "⏸ PAUSED" : playing ? "▶ REPLAY" : "■ DONE"}</Text>
             <Text style={styles.panelDuration}>{formatDuration(elapsed)}</Text>
           </View>
           <Text style={styles.panelCount}>
-            {state.count} {state.count === 1 ? "action" : "actions"} captured
+            {state.count} {state.count === 1 ? "action" : "actions"}
           </Text>
           <Text style={styles.panelStatus} numberOfLines={2}>{state.message}</Text>
           <View style={styles.panelRow}>
@@ -358,30 +278,21 @@ export default function App() {
                 <Text style={styles.panelBtnText}>Stop</Text>
               </Pressable>
             )}
-            <Pressable style={[styles.panelBtn, styles.panelBtnClose]}
-              onPress={handleClose}>
-              <Text style={styles.panelBtnText}>Close</Text>
-            </Pressable>
+            {(recording || paused) && (
+              <Pressable style={[styles.panelBtn, styles.panelBtnCancel]}
+                disabled={busy} onPress={handleCancel}>
+                <Text style={styles.panelBtnText}>Cancel</Text>
+              </Pressable>
+            )}
+            {!active && (
+              <Pressable style={[styles.panelBtn, styles.panelBtnClose]}
+                onPress={() => setShowPanel(false)}>
+                <Text style={styles.panelBtnText}>Close</Text>
+              </Pressable>
+            )}
           </View>
         </Animated.View>
       )}
-
-      {/* App chooser modal */}
-      <Modal visible={chooser} animationType="slide" onRequestClose={() => setChooser(false)}>
-        <View style={styles.dialog}>
-          <Text style={styles.cardTitle}>Choose your authorized test app</Text>
-          <ScrollView style={styles.appList}>
-            {apps.map(app => (
-              <Pressable accessibilityRole="button" key={app.id} style={styles.app} onPress={() => choose(app)}>
-                <Text style={styles.target}>{app.label}</Text>
-                <Text style={styles.copy}>{app.id}</Text>
-              </Pressable>
-            ))}
-            {!apps.length && <Text style={styles.copy}>No eligible installed apps were found.</Text>}
-          </ScrollView>
-          <Button label="Cancel" secondary onPress={() => setChooser(false)} />
-        </View>
-      </Modal>
 
       {/* Rename modal */}
       <Modal visible={!!rename} animationType="fade" transparent onRequestClose={() => setRename(null)}>
@@ -412,14 +323,10 @@ const styles = StyleSheet.create({
   content: { padding: 20, paddingBottom: 60, gap: 13 },
   heading: { color: "#f5faf5", fontSize: 34, fontWeight: "800" },
   subheading: { color: "#c9dcd3", fontSize: 15, lineHeight: 22 },
-  hint: { color: "#90ae9e", fontSize: 13, lineHeight: 18 },
   card: { backgroundColor: "#f5f8f2", borderRadius: 16, padding: 16, gap: 10 },
   cardTitle: { color: "#152e26", fontSize: 19, fontWeight: "700" },
   section: { color: "#f5faf5", fontSize: 22, fontWeight: "700" },
-  sectionRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8 },
-  chevron: { color: "#c9dcd3", fontSize: 16 },
   copy: { color: "#405b50", fontSize: 14, lineHeight: 20 },
-  target: { color: "#17392c", fontSize: 15, fontWeight: "600" },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   button: { backgroundColor: "#195847", borderRadius: 10, paddingHorizontal: 14, paddingVertical: 11, alignSelf: "flex-start" },
   secondary: { backgroundColor: "#dbeae1" },
@@ -431,13 +338,12 @@ const styles = StyleSheet.create({
   disabledText: { color: "#526057" },
   banner: { backgroundColor: "#1e3d30", borderRadius: 12, padding: 14, gap: 10 },
   bannerText: { color: "#c9dcd3", fontSize: 14, lineHeight: 20 },
-  // Floating panel
   panel: {
-    position: "absolute", bottom: 32, right: 16,
+    position: "absolute", bottom: 40, alignSelf: "center", left: 16, right: 16,
     backgroundColor: "#0f2820", borderRadius: 18,
-    padding: 14, gap: 8, minWidth: 220,
+    padding: 16, gap: 8,
     shadowColor: "#000", shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4, shadowRadius: 10, elevation: 12,
+    shadowOpacity: 0.5, shadowRadius: 12, elevation: 16,
   },
   panelHandle: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   panelTitle: { color: "#e05555", fontWeight: "800", fontSize: 14 },
@@ -445,15 +351,12 @@ const styles = StyleSheet.create({
   panelCount: { color: "#90ae9e", fontSize: 13 },
   panelStatus: { color: "#c9dcd3", fontSize: 12, lineHeight: 17 },
   panelRow: { flexDirection: "row", gap: 8, marginTop: 4 },
-  panelBtn: { flex: 1, borderRadius: 10, paddingVertical: 10, alignItems: "center" },
+  panelBtn: { flex: 1, borderRadius: 10, paddingVertical: 11, alignItems: "center" },
   panelBtnPrimary: { backgroundColor: "#195847" },
   panelBtnStop: { backgroundColor: "#7a3010" },
+  panelBtnCancel: { backgroundColor: "#5a1a1a" },
   panelBtnClose: { backgroundColor: "#2a3d35" },
   panelBtnText: { color: "#fff", fontWeight: "700", fontSize: 13 },
-  // Modals
-  dialog: { flex: 1, padding: 24, paddingTop: (StatusBar.currentHeight ?? 0) + 18, backgroundColor: "#f5f8f2", gap: 12 },
-  appList: { flex: 1 },
-  app: { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: "#90ae9e", paddingVertical: 12 },
   scrim: { flex: 1, backgroundColor: "#0008", justifyContent: "center", padding: 24 },
   renameCard: { gap: 16 },
   input: { borderColor: "#90ae9e", borderWidth: 1, borderRadius: 8, color: "#132723", padding: 12 },

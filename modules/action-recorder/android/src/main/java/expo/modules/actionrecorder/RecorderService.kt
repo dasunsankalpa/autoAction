@@ -73,11 +73,34 @@ class RecorderService : AccessibilityService() {
         "count" to if (mode.startsWith("replay") || mode == "paused") replayIndex else captured.size,
     )
 
-    internal fun approveScreens(packageName: String) = arm(packageName, "approving",
-        "Open the test app. Tap Approve here on each non-sensitive screen, then Done.")
+    internal fun foregroundPackage(): String? =
+        rootInActiveWindow?.let { root -> try { root.packageName?.toString() } finally { root.recycle() } }
 
-    internal fun startRecording(packageName: String) = arm(packageName, "arming_record",
-        "Open an approved test screen. Recording starts when the screen is verified.")
+    internal fun startRecording(packageName: String) {
+        check(mode == "idle") { "Finish the current session first." }
+        target = packageName
+        // Record all gestures — no screen approval required
+        approvals = setOf("*")
+        armUntil = now() + ARM_MS
+        mode = "arming_record"
+        message = "Switch to the app you want to record. Recording starts automatically."
+    }
+
+    internal fun cancel() {
+        if (mode != "idle") finish("Recording cancelled.")
+    }
+
+    private fun pauseRecording() {
+        if (mode == "recording") {
+            mode = "paused"
+            message = "Recording paused."
+            pauseAt = now()
+        } else if (mode == "paused") {
+            nextActionAt += now() - pauseAt
+            mode = "recording"
+            message = "Recording resumed."
+        }
+    }
 
     internal fun startReplay(recording: Recording) {
         arm(recording.target, "arming_replay", "Open the recording’s original test screen to start replay.")
@@ -88,10 +111,8 @@ class RecorderService : AccessibilityService() {
 
     private fun arm(packageName: String, nextMode: String, instruction: String) {
         check(mode == "idle") { "Finish the current session first." }
-        val screens = store.profiles(packageName)
-        check(nextMode == "approving" || screens.isNotEmpty()) { "Approve at least one test screen first." }
         target = packageName
-        approvals = screens
+        approvals = store.profiles(packageName)
         armUntil = now() + ARM_MS
         mode = nextMode
         message = instruction
@@ -158,8 +179,9 @@ class RecorderService : AccessibilityService() {
         }
         guarded {
             inspectScreen(this, target).use { screen ->
-                check(screen.fingerprint in approvals) { "An unexpected screen appeared." }
-                if (screen.windowId != event.windowId || screen.fingerprint != anchor) return@use
+                if (!approvals.contains("*")) check(screen.fingerprint in approvals) { "An unexpected screen appeared." }
+                if (screen.windowId != event.windowId) return@use
+                if (!approvals.contains("*") && screen.fingerprint != anchor) return@use
                 val source = event.source ?: return@use
                 try {
                     if (source.packageName?.toString() != target || source.windowId != screen.windowId) return@use
@@ -237,6 +259,25 @@ class RecorderService : AccessibilityService() {
 
     private fun advance() {
         val time = now()
+        if (mode == "arming_record") {
+            if (time >= armUntil) {
+                finish("Timed out. Open the app you want to record and try again.")
+                return
+            }
+            val pkg = rootInActiveWindow?.let { root ->
+                try { root.packageName?.toString() } finally { root.recycle() }
+            }
+            if (pkg != null && pkg != packageName && isRecordable(pkg)) {
+                target = pkg
+            }
+            anchor = ""
+            begin = time
+            lastCapture = time
+            mode = "recording"
+            message = "Recording all gestures on $target."
+            showOverlay()
+            return
+        }
         if (mode == "approving" || mode.startsWith("arming")) {
             if (time >= armUntil) {
                 finish("Timed out waiting for the approved test app or screen.")
@@ -261,7 +302,7 @@ class RecorderService : AccessibilityService() {
                 begin = time
                 lastCapture = time
                 mode = "recording"
-                message = "Recording supported actions."
+                message = "Recording all gestures. Switch to any app."
             } else {
                 val run = checkNotNull(replay)
                 if (current != run.steps.first().before) {
@@ -296,6 +337,7 @@ class RecorderService : AccessibilityService() {
     }
 
     private fun verifyScreen(screen: SafeScreen) {
+        if (approvals.contains("*")) return  // recording all gestures, no screen restriction
         val signature = screen.fingerprint
         check(signature in approvals) { "An unapproved screen appeared." }
         if (mode == "recording") {
@@ -388,37 +430,53 @@ class RecorderService : AccessibilityService() {
     private fun showOverlay() {
         if (overlayMode == mode) return
         hideOverlay()
-        val bar = LinearLayout(this)
-        fun button(label: String, action: () -> Unit) {
-            bar.addView(Button(this).apply {
+        val ctx = this
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 24)
+            setBackgroundColor(0xE6_0F2820.toInt())
+        }
+        fun btn(label: String, color: Int, action: () -> Unit) {
+            card.addView(Button(ctx).apply {
                 text = label
                 isAllCaps = false
+                setTextColor(0xFF_FFFFFF.toInt())
+                setBackgroundColor(color)
+                setPadding(24, 16, 24, 16)
                 setOnClickListener { action() }
             })
         }
         when (mode) {
-            "approving" -> {
-                button("Approve here", ::approveVisibleScreen)
-                button("Done") { finish("Screen approval finished.") }
-            }
             "recording" -> {
-                button("Test Back", ::back)
-                button("Stop recording", ::stop)
+                btn("Pause", 0xFF_195847.toInt(), ::pauseRecording)
+                btn("Stop & Save", 0xFF_7a3010.toInt(), ::stop)
+                btn("Cancel", 0xFF_5a1a1a.toInt(), ::cancel)
             }
-            "replaying", "paused" -> {
-                button(if (mode == "paused") "Resume" else "Pause", ::pauseReplay)
-                button("Stop replay", ::stop)
+            "paused" -> {
+                btn("Resume", 0xFF_195847.toInt(), ::pauseRecording)
+                btn("Stop & Save", 0xFF_7a3010.toInt(), ::stop)
+                btn("Cancel", 0xFF_5a1a1a.toInt(), ::cancel)
             }
-            else -> button("Cancel Action Recorder", ::stop)
+            "replaying" -> {
+                btn("Pause", 0xFF_195847.toInt(), ::pauseReplay)
+                btn("Stop", 0xFF_7a3010.toInt(), ::stop)
+            }
+            else -> btn("Cancel", 0xFF_5a1a1a.toInt(), ::cancel)
         }
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT,
-        ).apply { gravity = Gravity.TOP or Gravity.END }
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM
+            bottomMargin = 80
+            horizontalMargin = 0.05f  // 5% each side
+        }
         val manager = checkNotNull(getSystemService(WindowManager::class.java))
-        manager.addView(bar, params)
-        overlay = bar
+        manager.addView(card, params)
+        overlay = card
         overlayMode = mode
     }
 
@@ -444,6 +502,12 @@ class RecorderService : AccessibilityService() {
         if (current === this) current = null
         super.onDestroy()
     }
+
+    private fun isRecordable(pkg: String) = pkg != packageName &&
+        pkg !in setOf("com.android.settings", "com.android.systemui",
+            "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+            "com.android.vending", "com.motorola.launcher3",
+            "com.android.launcher3", "com.google.android.apps.nexuslauncher")
 
     private fun now() = SystemClock.uptimeMillis()
 }
