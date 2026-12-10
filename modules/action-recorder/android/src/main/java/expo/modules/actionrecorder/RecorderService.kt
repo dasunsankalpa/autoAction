@@ -383,7 +383,7 @@ class RecorderService : AccessibilityService() {
         overlay = null; overlayMode = null
     }
 
-    override fun onInterrupt() = Log.d("RecorderService", "onInterrupt: mode=$mode")
+    override fun onInterrupt() { Log.d("RecorderService", "onInterrupt: mode=$mode") }
 
     override fun onDestroy() {
         Log.d("RecorderService", "onDestroy: mode=$mode captured=${captured.size}")
