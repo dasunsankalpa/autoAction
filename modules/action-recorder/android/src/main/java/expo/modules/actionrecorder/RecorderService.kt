@@ -19,10 +19,10 @@ import android.widget.LinearLayout
 internal const val BING_PACKAGE = "com.microsoft.bing"
 
 private const val CHECK_MS = 180L
-private const val SETTLE_MS = 200L
+private const val SETTLE_MS = 900L        // must be > scroll gesture duration (700ms)
 private const val REPLAY_TIMEOUT_MS = 8000L
 private const val MAX_STEPS_PER_SECOND = 15
-private const val POST_CLICK_WAIT_MS = 3000L  // fixed wait after every click for page load
+private const val POST_CLICK_WAIT_MS = 3000L
 
 class RecorderService : AccessibilityService() {
     companion object {
@@ -278,15 +278,13 @@ class RecorderService : AccessibilityService() {
     }
 
     private fun replayGesture(step: Step): Boolean {
-        // Primary: coordinate-based gesture
         if (step.x >= 0 && step.y >= 0) {
-            val duration = if (step.action == "long_click") 600L else 50L
+            val duration = if (step.action == "long_click") 600L else 120L
             val path = Path().apply { moveTo(step.x.toFloat(), step.y.toFloat()) }
             val stroke = GestureDescription.StrokeDescription(path, 0, duration)
             return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
         }
-        // Fallback: find node by view ID and perform action
-        if (step.id != null && step.widget != null) {
+        if (step.id != null) {
             val root = rootInActiveWindow ?: return false
             try {
                 val node = findNode(root, step.id) ?: return false
@@ -306,15 +304,23 @@ class RecorderService : AccessibilityService() {
 
     private fun replayScrollGesture(step: Step): Boolean {
         if (step.x < 0 || step.y < 0) return false
-        val cx = step.x.toFloat(); val cy = step.y.toFloat(); val dist = 500f
+        // Get screen height to clamp coordinates within bounds
+        val metrics = resources.displayMetrics
+        val screenH = metrics.heightPixels.toFloat()
+        val screenW = metrics.widthPixels.toFloat()
+        val cx = step.x.toFloat().coerceIn(50f, screenW - 50f)
+        val cy = step.y.toFloat().coerceIn(50f, screenH - 50f)
+        // Use 40% of screen height as swipe distance, clamped to stay on screen
+        val dist = screenH * 0.4f
         val (x1, y1, x2, y2) = when (step.action) {
-            "scroll_down"  -> arrayOf(cx, cy + dist / 2, cx, cy - dist / 2)
-            "scroll_up"    -> arrayOf(cx, cy - dist / 2, cx, cy + dist / 2)
-            "scroll_right" -> arrayOf(cx - dist / 2, cy, cx + dist / 2, cy)
-            else           -> arrayOf(cx + dist / 2, cy, cx - dist / 2, cy)
+            "scroll_down"  -> arrayOf(cx, (cy + dist / 2).coerceAtMost(screenH - 50f), cx, (cy - dist / 2).coerceAtLeast(50f))
+            "scroll_up"    -> arrayOf(cx, (cy - dist / 2).coerceAtLeast(50f), cx, (cy + dist / 2).coerceAtMost(screenH - 50f))
+            "scroll_right" -> arrayOf((cx - dist / 2).coerceAtLeast(50f), cy, (cx + dist / 2).coerceAtMost(screenW - 50f), cy)
+            else           -> arrayOf((cx + dist / 2).coerceAtMost(screenW - 50f), cy, (cx - dist / 2).coerceAtLeast(50f), cy)
         }
         val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 400)
+        // 700ms duration — slow enough for WebView to register as a scroll
+        val stroke = GestureDescription.StrokeDescription(path, 0, 700)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
