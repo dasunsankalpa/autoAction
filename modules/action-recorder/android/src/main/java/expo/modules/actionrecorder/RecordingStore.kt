@@ -7,9 +7,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-internal const val MAX_STEPS = 500
 internal const val MAX_RUNS = 100
-internal const val MAX_SESSION_MS = 30 * 60 * 1000L
 
 internal data class Step(
     val action: String, val id: String?, val widget: String?, val before: String,

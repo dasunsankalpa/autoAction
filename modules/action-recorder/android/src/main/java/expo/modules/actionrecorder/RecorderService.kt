@@ -1,6 +1,7 @@
 package expo.modules.actionrecorder
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -11,6 +12,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -32,7 +34,6 @@ class RecorderService : AccessibilityService() {
             private set
     }
 
-    private data class PendingAction(val step: Step, val settleAt: Long)
     private class PendingReplay(val step: Step, val deadline: Long) {
         var settleAt: Long? = null
     }
@@ -43,9 +44,10 @@ class RecorderService : AccessibilityService() {
     private var overlayMode: String? = null
     private var mode = "idle"
     private var message = "Tap Start Recording, then open Bing."
-    private var begin = 0L
+    private var recordingStartedAt = 0L
     private var lastCapture = 0L
-    private var pending: PendingAction? = null
+    private var scrollBurstUntil = 0L
+    private var lastOverlayBackAt = -1L
     private val captured = mutableListOf<Step>()
     private var replay: Recording? = null
     private var replayIndex = 0
@@ -56,7 +58,7 @@ class RecorderService : AccessibilityService() {
 
     private val ticker = object : Runnable {
         override fun run() {
-            if (mode != "idle" && mode != "unsaved") guarded { advance() }
+            if (mode == "replaying") guarded { advance() }
             if (current === this@RecorderService) handler.postDelayed(this, CHECK_MS)
         }
     }
@@ -68,10 +70,18 @@ class RecorderService : AccessibilityService() {
         handler.post(ticker)
     }
 
-    internal fun state() = mapOf(
-        "connected" to true, "mode" to mode, "message" to message,
-        "count" to if (mode.startsWith("replay") || mode == "paused") replayIndex else captured.size,
-    )
+    internal fun state(): Map<String, Any> {
+        val elapsed = when {
+            mode == "recording" -> now() - recordingStartedAt
+            mode == "paused" && replay == null -> pauseAt - recordingStartedAt
+            else -> 0L
+        }
+        return mapOf(
+            "connected" to true, "mode" to mode, "message" to message,
+            "count" to if (replay != null) replayIndex else captured.size,
+            "elapsedMs" to elapsed.toDouble(),
+        )
+    }
 
     internal fun isBingForeground(): Boolean =
         rootInActiveWindow?.let { root ->
@@ -80,10 +90,13 @@ class RecorderService : AccessibilityService() {
 
     internal fun startRecording() {
         check(mode == "idle") { "Finish the current session first." }
-        begin = now()
-        lastCapture = now()
+        recordingStartedAt = now()
+        lastCapture = recordingStartedAt
+        scrollBurstUntil = 0L
+        lastOverlayBackAt = -1L
         mode = "recording"
         message = "Recording Bing gestures. Open Bing to start capturing."
+        setBackCapture(true)
         showOverlay()
     }
 
@@ -92,8 +105,7 @@ class RecorderService : AccessibilityService() {
         replay = recording
         replayIndex = 0
         pauseRequested = false
-        begin = now()
-        nextActionAt = begin + 3000L  // 3s for Bing to open
+        nextActionAt = now() + 3000L
         mode = "replaying"
         message = "Opening Bing… replay starts automatically."
         showOverlay()
@@ -108,6 +120,7 @@ class RecorderService : AccessibilityService() {
     internal fun stop() {
         when (mode) {
             "recording", "unsaved" -> finishRecording("Recording stopped.")
+            "paused" -> if (replay == null) finishRecording("Recording stopped.") else finish("Session stopped.")
             "idle" -> Unit
             else -> finish("Session stopped.")
         }
@@ -122,11 +135,26 @@ class RecorderService : AccessibilityService() {
 
     internal fun pauseToggle() {
         when (mode) {
-            "recording" -> { mode = "paused"; message = "Recording paused."; pauseAt = now() }
+            "recording" -> {
+                mode = "paused"
+                pauseAt = now()
+                message = "Recording paused."
+                setBackCapture(false)
+            }
             "paused" -> {
-                nextActionAt += now() - pauseAt
-                mode = if (replay == null) "recording" else "replaying"
-                message = if (replay == null) "Recording resumed." else "Replay resumed."
+                val pausedFor = now() - pauseAt
+                if (replay == null) {
+                    recordingStartedAt += pausedFor
+                    lastCapture += pausedFor
+                    scrollBurstUntil = 0L
+                    mode = "recording"
+                    message = "Recording resumed."
+                    setBackCapture(true)
+                } else {
+                    nextActionAt += pausedFor
+                    mode = "replaying"
+                    message = "Replay resumed."
+                }
             }
             "replaying" -> {
                 if (pendingReplay != null) { pauseRequested = true; message = "Pausing…" }
@@ -146,7 +174,7 @@ class RecorderService : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> scrollAction(event) ?: return
             else -> return
         }
-        guarded {
+        try {
             val source = event.source
             try {
                 val bounds = Rect()
@@ -161,6 +189,43 @@ class RecorderService : AccessibilityService() {
             } finally {
                 source?.recycle()
             }
+        } catch (error: RuntimeException) {
+            Log.w("RecorderService", "Could not read a Bing accessibility event.", error)
+        }
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (mode == "recording" && event.keyCode == KeyEvent.KEYCODE_BACK &&
+            event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            (lastOverlayBackAt < 0 || event.eventTime - lastOverlayBackAt !in 0L..250L)
+        ) {
+            runCatching { recordBack(event.eventTime, fromOverlay = false) }
+                .onFailure { Log.w("RecorderService", "Could not record the Android Back event.", it) }
+        }
+        return false
+    }
+
+    private fun setBackCapture(enabled: Boolean) {
+        try {
+            val info = serviceInfo ?: return
+            val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+            val flags = if (enabled) info.flags or flag else info.flags and flag.inv()
+            if (info.flags == flags) return
+            info.flags = flags
+            serviceInfo = info
+        } catch (error: RuntimeException) {
+            Log.w("RecorderService", "Could not update Android Back capture.", error)
+        }
+    }
+
+    private fun recordBack(time: Long, fromOverlay: Boolean) {
+        if (mode != "recording" || !isBingForeground()) return
+        if (fromOverlay) {
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) return
+            lastOverlayBackAt = time
+        }
+        if (enqueue("back", null, BING_PACKAGE, time)) {
+            Log.d("RecorderService", "Recorded Back from ${if (fromOverlay) "overlay" else "Android"}")
         }
     }
 
@@ -186,56 +251,36 @@ class RecorderService : AccessibilityService() {
     private fun enqueue(action: String, selector: Target?, screen: String, actionTime: Long = now(), x: Int = -1, y: Int = -1): Boolean {
         val time = now()
         if (actionTime < lastCapture || actionTime > time) return false
-        val previous = pending
-        if (previous != null) {
-            if (action.startsWith("scroll_") && action == previous.step.action && selector?.id == previous.step.id) {
-                pending = previous.copy(settleAt = time + SETTLE_MS)
-                return false
-            }
+        val previous = captured.lastOrNull()
+        val isScroll = action.startsWith("scroll_")
+        if (isScroll && previous != null && action == previous.action &&
+            selector?.id == previous.id && time < scrollBurstUntil
+        ) {
+            scrollBurstUntil = time + SETTLE_MS
             return false
         }
-        if (captured.size >= MAX_STEPS || time - begin > MAX_SESSION_MS) error("Recording limit reached.")
-        if (captured.isNotEmpty() && actionTime - lastCapture < 1000 / MAX_STEPS_PER_SECOND) return false
+        if (action != "back" && captured.isNotEmpty() && actionTime - lastCapture < 1000 / MAX_STEPS_PER_SECOND) return false
         val delay = actionTime - lastCapture
-        val directionKnown = if (action.startsWith("scroll_")) action != "scroll_forward" else null
-        val step = Step(action, selector?.id, selector?.widget, screen, screen, delay, x, y, directionKnown)
-        pending = PendingAction(step, time + SETTLE_MS)
+        val directionKnown = if (isScroll) action != "scroll_forward" else null
+        captured.add(Step(action, selector?.id, selector?.widget, screen, screen, delay, x, y, directionKnown))
+        scrollBurstUntil = if (isScroll) time + SETTLE_MS else 0L
         lastCapture = actionTime
-        message = "Recorded ${captured.size + 1} actions…"
+        message = "Recorded ${captured.size} actions."
         return true
     }
 
     private fun advance() {
         val time = now()
-        when (mode) {
-            "recording" -> {
-                if (time - begin > MAX_SESSION_MS) { finish("Session time limit reached."); return }
-                val action = pending
-                if (action != null && time >= action.settleAt) {
-                    captured.add(action.step)
-                    pending = null
-                    message = "Recorded ${captured.size} actions."
-                }
-                showOverlay()
+        if (pendingReplay == null && !isBingForeground()) {
+            if (time >= nextActionAt + 20_000L) {
+                finish("Replay stopped because Bing was no longer in front.")
+            } else {
+                message = "Waiting for Bing."
             }
-            "replaying" -> {
-                val bingVisible = isBingForeground()
-                if (!bingVisible) {
-                    val waited = time - begin
-                    if (waited > 20_000L) {
-                        finish("Bing did not open after 20s. Please open Bing manually and try again.")
-                    } else {
-                        message = "Waiting for Bing… (${(20 - waited / 1000)}s)"
-                        showOverlay()
-                    }
-                    return
-                }
-                // Bing is visible — run replay
-                advanceReplay(time)
-                showOverlay()
-            }
-            "paused" -> showOverlay()
+            return
         }
+        advanceReplay(time)
+        showOverlay()
     }
 
     private fun advanceReplay(time: Long) {
@@ -419,7 +464,7 @@ class RecorderService : AccessibilityService() {
     }
 
     private fun finishRecording(reason: String) {
-        pending = null
+        setBackCapture(false)
         if (captured.isEmpty()) { finish("$reason No actions captured."); return }
         try {
             store.save(BING_PACKAGE, captured.toList())
@@ -434,7 +479,8 @@ class RecorderService : AccessibilityService() {
     }
 
     private fun finish(reason: String) {
-        mode = "idle"; pending = null; pendingReplay = null; replay = null
+        setBackCapture(false)
+        mode = "idle"; pendingReplay = null; replay = null
         captured.clear(); message = reason; hideOverlay()
     }
 
@@ -478,6 +524,7 @@ class RecorderService : AccessibilityService() {
         }
         when (mode) {
             "recording" -> {
+                chip("Back", 0xFF_195847.toInt()) { recordBack(now(), fromOverlay = true) }
                 chip("⏸ Pause", 0xFF_195847.toInt(), ::pauseToggle)
                 chip("⏹ Stop", 0xFF_7a3010.toInt(), ::stop)
                 chip("✕", 0xFF_5a1a1a.toInt(), ::cancel)
@@ -501,9 +548,13 @@ class RecorderService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; y = 120 }
-        checkNotNull(getSystemService(WindowManager::class.java)).addView(pill, params)
-        overlay = pill
-        overlayMode = mode
+        try {
+            checkNotNull(getSystemService(WindowManager::class.java)).addView(pill, params)
+            overlay = pill
+            overlayMode = mode
+        } catch (error: RuntimeException) {
+            Log.w("RecorderService", "Could not show the session controls.", error)
+        }
     }
 
     private fun hideOverlay() {
@@ -515,7 +566,7 @@ class RecorderService : AccessibilityService() {
 
     override fun onDestroy() {
         Log.d("RecorderService", "onDestroy: mode=$mode captured=${captured.size}")
-        if (mode == "recording") finishRecording("Service disconnected.")
+        if (mode == "recording" || (mode == "paused" && replay == null)) finishRecording("Service disconnected.")
         else if (mode != "idle" && mode != "unsaved") finish("Service disconnected.")
         handler.removeCallbacks(ticker)
         hideOverlay()

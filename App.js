@@ -35,8 +35,6 @@ export default function App() {
   const [error, setError] = useState("");
   const [showPanel, setShowPanel] = useState(false);
   const [onboarded, setOnboarded] = useState(false);
-  const [recordStart, setRecordStart] = useState(null);
-  const [elapsed, setElapsed] = useState(0);
 
   const operation = useRef(false);
   const lastMode = useRef("idle");
@@ -53,17 +51,6 @@ export default function App() {
   const unsaved = state.mode === "unsaved";
   const replaying = state.mode === "replaying";
   const active = recording || paused || replaying || unsaved;
-
-  useEffect(() => {
-    if (recording) {
-      if (!recordStart) setRecordStart(Date.now());
-      const t = setInterval(() => setElapsed(Date.now() - (recordStart ?? Date.now())), 500);
-      return () => clearInterval(t);
-    } else {
-      setRecordStart(null);
-      setElapsed(0);
-    }
-  }, [recording, recordStart]);
 
   useEffect(() => {
     if (active) setShowPanel(true);
@@ -217,7 +204,7 @@ export default function App() {
                 {recording ? "Recording in Bing…" : paused ? "Paused" : replaying ? "Replaying in Bing…" : "Ready"}
               </Text>
               <Text style={styles.copy}>
-                {active ? state.message : "Tap Start Recording, then open Bing. All gestures inside Bing are captured automatically."}
+                {state.message}
               </Text>
               <Btn
                 label={active ? "Session active — use overlay controls" : "Start Recording"}
@@ -253,7 +240,7 @@ export default function App() {
             <Text style={styles.panelTitle}>
               {recording ? "● REC" : paused ? "⏸ PAUSED" : replaying ? "▶ REPLAY" : "■ DONE"}
             </Text>
-            <Text style={styles.panelDuration}>{formatDuration(elapsed)}</Text>
+            <Text style={styles.panelDuration}>{formatDuration(state.elapsedMs ?? 0)}</Text>
           </View>
           <Text style={styles.panelCount}>{state.count} {state.count === 1 ? "action" : "actions"}</Text>
           <Text style={styles.panelStatus} numberOfLines={2}>{state.message}</Text>
