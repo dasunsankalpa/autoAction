@@ -153,14 +153,7 @@ export default function App() {
         ]);
       return;
     }
-    Alert.alert(
-      "Starting replay",
-      "Switch to Microsoft Bing after tapping Start. Replay begins automatically when Bing is visible.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Start", onPress: () => run(() => recorder.replay(item.id)) },
-      ]
-    );
+    run(() => recorder.replay(item.id));
   }
 
   function handleStop() { run(() => recorder.stop()); }

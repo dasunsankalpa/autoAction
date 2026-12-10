@@ -20,8 +20,8 @@ import android.widget.LinearLayout
 internal const val BING_PACKAGE = "com.microsoft.bing"
 
 private const val CHECK_MS = 180L
-private const val SETTLE_MS = 300L
-private const val REPLAY_TIMEOUT_MS = 3000L
+private const val SETTLE_MS = 800L
+private const val REPLAY_TIMEOUT_MS = 8000L
 private const val MAX_STEPS_PER_SECOND = 15
 
 class RecorderService : AccessibilityService() {
@@ -89,10 +89,16 @@ class RecorderService : AccessibilityService() {
         replayIndex = 0
         pauseRequested = false
         begin = now()
-        nextActionAt = begin + 2000L  // 2s grace for Bing to appear
+        nextActionAt = begin + 3000L  // 3s for Bing to open
         mode = "replaying"
-        message = "Open Bing — replay starts automatically when Bing is visible."
+        message = "Opening Bing… replay starts automatically."
         showOverlay()
+        // Launch Bing automatically
+        val intent = packageManager.getLaunchIntentForPackage(BING_PACKAGE)
+        if (intent != null) {
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        }
     }
 
     internal fun stop() {
@@ -213,7 +219,9 @@ class RecorderService : AccessibilityService() {
             }
             "replaying" -> {
                 if (!isBingForeground()) {
-                    message = "Waiting for Bing to be in foreground…"
+                    // Still waiting for Bing to appear — extend deadline
+                    if (time - begin > 15_000L) finish("Bing did not open. Install Microsoft Bing and retry.")
+                    else message = "Waiting for Bing… (${(15 - (time - begin) / 1000)}s)"
                     showOverlay()
                     return
                 }
