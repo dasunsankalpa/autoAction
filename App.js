@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { requireOptionalNativeModule } from "expo";
 import {
-  Alert, Animated, AppState, Modal, PanResponder, Pressable,
+  Alert, Animated, AppState, Linking, Modal, PanResponder, Pressable,
   ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
 } from "react-native";
 
@@ -39,6 +39,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [showSettings, setShowSettings] = useState(false);
   const [showPanel, setShowPanel] = useState(false);
+  const [onboarded, setOnboarded] = useState(false);
   const [recordStart, setRecordStart] = useState(null);
   const [elapsed, setElapsed] = useState(0);
 
@@ -200,6 +201,34 @@ export default function App() {
   }
 
   const canRecord = !!recorder && !!state.connected && !!approved && !!target;
+
+  // Show onboarding until accessibility service is connected
+  if (recorder && !state.connected && !onboarded) {
+    return (
+      <View style={styles.screen}>
+        <StatusBar barStyle="light-content" backgroundColor="#132723" />
+        <View style={styles.onboard}>
+          <Text style={styles.heading}>Setup required</Text>
+          <Text style={styles.onboardBody}>
+            Action Recorder uses Android's Accessibility Service to record and replay actions.
+            You must enable it once in Settings before using the app.
+          </Text>
+          <View style={styles.onboardSteps}>
+            <Text style={styles.onboardStep}>1.  Tap <Text style={styles.bold}>Open Accessibility Settings</Text> below.</Text>
+            <Text style={styles.onboardStep}>2.  Find <Text style={styles.bold}>Action Recorder</Text> in the list.</Text>
+            <Text style={styles.onboardStep}>3.  Toggle it <Text style={styles.bold}>ON</Text> and confirm.</Text>
+            <Text style={styles.onboardStep}>4.  Return here — the app will be ready.</Text>
+          </View>
+          <Button label="Open Accessibility Settings"
+            onPress={() => {
+              if (recorder) run(recorder.openSettings);
+              else Linking.sendIntent('android.settings.ACCESSIBILITY_SETTINGS');
+            }} />
+          <Button label="I already enabled it" secondary onPress={() => setOnboarded(true)} />
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.screen}>
@@ -375,6 +404,11 @@ export default function App() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "#132723", paddingTop: StatusBar.currentHeight ?? 0 },
+  onboard: { flex: 1, padding: 28, paddingTop: 60, gap: 20, justifyContent: "center" },
+  onboardBody: { color: "#c9dcd3", fontSize: 15, lineHeight: 23 },
+  onboardSteps: { backgroundColor: "#1e3d30", borderRadius: 14, padding: 16, gap: 10 },
+  onboardStep: { color: "#c9dcd3", fontSize: 14, lineHeight: 22 },
+  bold: { color: "#f5faf5", fontWeight: "700" },
   content: { padding: 20, paddingBottom: 60, gap: 13 },
   heading: { color: "#f5faf5", fontSize: 34, fontWeight: "800" },
   subheading: { color: "#c9dcd3", fontSize: 15, lineHeight: 22 },
