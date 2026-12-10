@@ -22,10 +22,7 @@ private const val CHECK_MS = 180L
 private const val SETTLE_MS = 200L
 private const val REPLAY_TIMEOUT_MS = 8000L
 private const val MAX_STEPS_PER_SECOND = 15
-// After a click, wait until Bing's UI has been quiet for this long before next step
-private const val NAV_QUIET_MS = 800L
-// But don't wait longer than this total after a click
-private const val NAV_MAX_WAIT_MS = 5000L
+private const val POST_CLICK_WAIT_MS = 3000L  // fixed wait after every click for page load
 
 class RecorderService : AccessibilityService() {
     companion object {
@@ -34,7 +31,7 @@ class RecorderService : AccessibilityService() {
     }
 
     private data class PendingAction(val step: Step, val settleAt: Long)
-    private data class PendingReplay(val step: Step, val settleAt: Long, val deadline: Long, val isClick: Boolean = false)
+    private data class PendingReplay(val step: Step, val settleAt: Long, val deadline: Long)
 
     private val handler = Handler(Looper.getMainLooper())
     private val store by lazy { RecordingStore(this) }
@@ -52,8 +49,6 @@ class RecorderService : AccessibilityService() {
     private var pendingReplay: PendingReplay? = null
     private var pauseAt = 0L
     private var pauseRequested = false
-    // Tracks last TYPE_WINDOW_STATE_CHANGED from Bing during replay
-    private var lastNavEventAt = 0L
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -134,13 +129,7 @@ class RecorderService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        // Only process events from Bing
         if (event.packageName?.toString() != BING_PACKAGE) return
-        // Track navigation events during replay
-        if (mode == "replaying" && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            lastNavEventAt = now()
-            Log.d("Replay", "nav event at $lastNavEventAt")
-        }
         if (mode != "recording") return
 
         val action = when (event.eventType) {
@@ -240,15 +229,6 @@ class RecorderService : AccessibilityService() {
         if (inFlight != null) {
             when {
                 time >= inFlight.settleAt -> {
-                    // After a click, wait until nav events have been quiet for NAV_QUIET_MS
-                    if (inFlight.isClick && lastNavEventAt > inFlight.settleAt) {
-                        val quietFor = time - lastNavEventAt
-                        val waitedTotal = time - inFlight.settleAt
-                        if (quietFor < NAV_QUIET_MS && waitedTotal < NAV_MAX_WAIT_MS) {
-                            Log.d("Replay", "waiting for nav quiet: quietFor=$quietFor waitedTotal=$waitedTotal")
-                            return
-                        }
-                    }
                     pendingReplay = null
                     replayIndex++
                     Log.d("Replay", "step settled, replayIndex now=$replayIndex")
@@ -256,7 +236,10 @@ class RecorderService : AccessibilityService() {
                         finish("Replay finished. $replayIndex actions replayed.")
                     } else {
                         val next = run.steps[replayIndex]
-                        nextActionAt = time + next.delay.coerceIn(100L, 5000L)
+                        val prevWasClick = inFlight.step.action == "click" || inFlight.step.action == "long_click"
+                        val minDelay = if (prevWasClick) POST_CLICK_WAIT_MS else 100L
+                        nextActionAt = time + next.delay.coerceIn(minDelay, 5000L)
+                        Log.d("Replay", "nextActionAt set: delay=${next.delay} minDelay=$minDelay prevWasClick=$prevWasClick")
                         message = "Replaying ${replayIndex + 1} of ${run.steps.size}…"
                         if (pauseRequested) {
                             pauseAt = now(); pauseRequested = false
@@ -277,8 +260,6 @@ class RecorderService : AccessibilityService() {
         if (time < nextActionAt) return
         val step = run.steps[replayIndex]
         Log.d("Replay", "dispatching step $replayIndex: action=${step.action} x=${step.x} y=${step.y} id=${step.id}")
-        val isClick = step.action == "click" || step.action == "long_click"
-        if (isClick) lastNavEventAt = 0L  // reset so we only react to events after this click
         val success = when (step.action) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "click", "long_click" -> replayGesture(step)
@@ -287,7 +268,7 @@ class RecorderService : AccessibilityService() {
         }
         Log.d("Replay", "dispatch result: success=$success")
         if (success) {
-            pendingReplay = PendingReplay(step, time + SETTLE_MS, time + REPLAY_TIMEOUT_MS, isClick)
+            pendingReplay = PendingReplay(step, time + SETTLE_MS, time + REPLAY_TIMEOUT_MS)
         } else {
             // Failed to dispatch — skip and move on
             replayIndex++
