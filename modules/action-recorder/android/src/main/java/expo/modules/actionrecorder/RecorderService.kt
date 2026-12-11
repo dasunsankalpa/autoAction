@@ -31,6 +31,8 @@ private const val POST_CLICK_WAIT_MS = 3000L
 private const val CLICK_TARGET_WAIT_MS = 2500L
 private const val WEB_VIEW_CLASS = "android.webkit.WebView"
 private const val BING_HOME_ACTIVITY = "com.microsoft.sapphire.app.main.MainSapphireActivity"
+private const val BING_HOME_SCROLL_VIEW = "$BING_PACKAGE:id/sa_home_scroll_view"
+private const val BING_RECOVERY_TIMEOUT_MS = 10_000L
 
 class RecorderService : AccessibilityService() {
     companion object {
@@ -68,6 +70,7 @@ class RecorderService : AccessibilityService() {
     private var lastOverlayBackAt = -1L
     private var lastExplicitBackAt = -1L
     private var lastClickAt = -1L
+    private var currentBingWindow: BingWindow? = null
     private val bingWindows = mutableListOf<BingWindow>()
     private val scrollPositions = linkedMapOf<ScrollSource, Pair<Int, Int>>()
     private val captured = mutableListOf<Step>()
@@ -75,6 +78,8 @@ class RecorderService : AccessibilityService() {
     private var replayIndex = 0
     private var nextActionAt = 0L
     private var pendingReplay: PendingReplay? = null
+    private var bingRecoveryDeadline: Long? = null
+    private var triedBingRecovery = false
     private var clickRetryUntil = 0L
     private var pauseAt = 0L
     private var pauseRequested = false
@@ -106,10 +111,12 @@ class RecorderService : AccessibilityService() {
         )
     }
 
-    internal fun isBingForeground(): Boolean =
+    private fun foregroundPackage(): String? =
         rootInActiveWindow?.let { root ->
-            try { root.packageName?.toString() == BING_PACKAGE } finally { root.recycle() }
-        } ?: false
+            try { root.packageName?.toString() } finally { root.recycle() }
+        }
+
+    internal fun isBingForeground(): Boolean = foregroundPackage() == BING_PACKAGE
 
     internal fun startRecording(manual: Boolean = false) {
         check(mode == "idle") { "Finish the current session first." }
@@ -134,16 +141,25 @@ class RecorderService : AccessibilityService() {
         replay = recording
         replayIndex = 0
         clickRetryUntil = 0L
+        bingRecoveryDeadline = null
+        triedBingRecovery = false
         pauseRequested = false
         nextActionAt = now() + 3000L
         mode = "replaying"
         message = "Opening Bing… replay starts automatically."
         showOverlay()
-        // Launch Bing automatically
-        val intent = packageManager.getLaunchIntentForPackage(BING_PACKAGE)
-        if (intent != null) {
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!openBing()) finish("Bing could not be opened. Check that it is installed.")
+    }
+
+    private fun openBing(): Boolean {
+        val intent = packageManager.getLaunchIntentForPackage(BING_PACKAGE) ?: return false
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
             startActivity(intent)
+            true
+        } catch (error: RuntimeException) {
+            Log.w("Replay", "Could not bring Bing to the foreground.", error)
+            false
         }
     }
 
@@ -203,6 +219,14 @@ class RecorderService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val activity = event.className?.toString()
+            if (activity?.endsWith("Activity") == true) {
+                currentBingWindow = if (event.packageName?.toString() == BING_PACKAGE)
+                    BingWindow(event.windowId, activity, event.eventTime)
+                else null
+            }
+        }
         if (manualRecording && (mode == "recording" || (mode == "paused" && replay == null))) {
             if (touchOverlay != null && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 event.className?.toString()?.endsWith("Activity") == true &&
@@ -527,7 +551,35 @@ class RecorderService : AccessibilityService() {
 
     private fun advance() {
         val time = now()
-        if (pendingReplay == null && !isBingForeground()) {
+        val foreground = foregroundPackage()
+        val attempt = pendingReplay
+        val recoveryDeadline = bingRecoveryDeadline
+        if (recoveryDeadline != null) {
+            when {
+                foreground == BING_PACKAGE -> {
+                    bingRecoveryDeadline = null
+                    attempt?.settleAt = time + SETTLE_MS
+                    Log.d("Replay", "Bing returned to the foreground after Back.")
+                }
+                time >= recoveryDeadline -> failReplayStep("Bing did not reopen after Back.")
+            }
+            return
+        }
+        val completedBack = attempt?.takeIf { it.step.action == "back" && it.settleAt != null }
+        if (foreground == packageName && completedBack != null) {
+            if (triedBingRecovery) {
+                failReplayStep("Back left Bing again during this replay.")
+                return
+            }
+            triedBingRecovery = true
+            bingRecoveryDeadline = time + BING_RECOVERY_TIMEOUT_MS
+            message = "Bringing Bing back to continue replay."
+            Log.d("Replay", "Back returned to Recorder. Reopening Bing once.")
+            if (!openBing()) failReplayStep("Bing could not be reopened after Back.")
+            return
+        }
+        if (foreground == null && completedBack != null && time < completedBack.deadline) return
+        if (attempt == null && foreground != BING_PACKAGE) {
             if (time >= nextActionAt + 20_000L) {
                 finish("Replay stopped because Bing was no longer in front.")
             } else {
@@ -578,8 +630,14 @@ class RecorderService : AccessibilityService() {
         val accepted = if (touch != null) {
             canPlayTouch(touch) && dispatchReplayGesture(attempt, touch.path(), touch.duration)
         } else when (step.action) {
-            "back" -> performGlobalAction(GLOBAL_ACTION_BACK).also {
-                if (it) attempt.settleAt = now() + SETTLE_MS
+            "back" -> {
+                if (isBingHomeForBack()) {
+                    Log.d("Replay", "Stayed on Bing home for a Back step.")
+                    attempt.settleAt = now() + SETTLE_MS
+                    true
+                } else performGlobalAction(GLOBAL_ACTION_BACK).also {
+                    if (it) attempt.settleAt = now() + SETTLE_MS
+                }
             }
             "click", "long_click" -> replayGesture(attempt)
             "scroll_down", "scroll_up", "scroll_left", "scroll_right", "scroll_forward" ->
@@ -589,6 +647,31 @@ class RecorderService : AccessibilityService() {
         if (!accepted) {
             if (step.isAutomaticClick()) retryAutomaticClick(time)
             else failReplayStep("No usable Bing target or Android rejected the action.")
+        }
+    }
+
+    private fun isBingHomeForBack(): Boolean {
+        val currentWindows = windows
+        try {
+            if (currentWindows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }) return false
+        } finally {
+            currentWindows.forEach(AccessibilityWindowInfo::recycle)
+        }
+        val root = rootInActiveWindow ?: return false
+        return try {
+            if (root.packageName?.toString() != BING_PACKAGE) return false
+            val observed = currentBingWindow
+            if (observed != null && observed.id == root.windowId && observed.activity != BING_HOME_ACTIVITY) {
+                return false
+            }
+            val homeViews = root.findAccessibilityNodeInfosByViewId(BING_HOME_SCROLL_VIEW)
+            try {
+                homeViews.any { it.isVisibleToUser }
+            } finally {
+                homeViews.forEach(AccessibilityNodeInfo::recycle)
+            }
+        } finally {
+            root.recycle()
         }
     }
 
@@ -776,6 +859,7 @@ class RecorderService : AccessibilityService() {
         stopAfterManual = false
         setBackCapture(false)
         mode = "idle"; pendingReplay = null; replay = null
+        bingRecoveryDeadline = null
         captured.clear(); message = reason; hideOverlay()
     }
 
