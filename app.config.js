@@ -19,15 +19,20 @@ const blockedPermissions = IS_DEV
 
 export default {
   expo: {
-    name: IS_DEV ? 'Action Recorder (Dev)' : 'Action Recorder',
+    name: IS_DEV ? 'Bing Recorder (Dev)' : 'Bing Recorder',
     slug: 'android-action-recorder',
     version: '1.0.0',
     platforms: ['android'],
+    icon: './assets/launcher-icon.png',
     android: {
       package: IS_DEV
         ? 'com.authorizedtesting.actionrecorder.dev'
         : 'com.authorizedtesting.actionrecorder',
       allowBackup: false,
+      adaptiveIcon: {
+        foregroundImage: './assets/launcher-foreground.png',
+        backgroundColor: '#132723',
+      },
       versionCode: 3,
       blockedPermissions,
     },

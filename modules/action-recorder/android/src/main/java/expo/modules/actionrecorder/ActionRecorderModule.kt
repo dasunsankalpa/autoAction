@@ -18,7 +18,7 @@ class ActionRecorderModule : Module() {
             RecorderService.current?.state() ?: mapOf(
                 "connected" to false, "mode" to "idle", "count" to 0,
                 "message" to if (Build.VERSION.SDK_INT < 31) "This recorder requires Android 12 or later."
-                    else "Enable Action Recorder in Android Accessibility settings.",
+                    else "Enable Bing Recorder in Android Accessibility settings.",
             )
         }.runOnQueue(Queues.MAIN)
 
@@ -26,8 +26,8 @@ class ActionRecorderModule : Module() {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.runOnQueue(Queues.MAIN)
 
-        AsyncFunction("startRecording") { manual: Boolean? ->
-            service().startRecording(manual == true)
+        AsyncFunction("startRecording") {
+            service().startRecording()
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("stop") { service().stop() }.runOnQueue(Queues.MAIN)

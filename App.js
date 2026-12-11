@@ -116,10 +116,10 @@ export default function App() {
     ]);
   }
 
-  async function handleStartRecording(manual) {
+  async function handleStartRecording() {
     if (!state.connected) {
       Alert.alert("Accessibility service required",
-        "Enable Action Recorder in Accessibility Settings first.", [
+        "Enable Bing Recorder in Accessibility Settings first.", [
           { text: "Open Settings", onPress: () => run(recorder.openSettings) },
           { text: "Cancel", style: "cancel" },
         ]);
@@ -128,13 +128,13 @@ export default function App() {
     panPos.setValue({ x: 0, y: 0 });
     panPos.setOffset({ x: 0, y: 0 });
     setShowPanel(true);
-    run(() => recorder.startRecording(manual));
+    run(() => recorder.startRecording());
   }
 
   async function handleReplay(item) {
     if (!state.connected) {
       Alert.alert("Accessibility service required",
-        "Enable Action Recorder in Accessibility Settings first.", [
+        "Enable Bing Recorder in Accessibility Settings first.", [
           { text: "Open Settings", onPress: () => run(recorder.openSettings) },
           { text: "Cancel", style: "cancel" },
         ]);
@@ -163,7 +163,7 @@ export default function App() {
           </Text>
           <View style={styles.onboardSteps}>
             <Text style={styles.onboardStep}>1.  Tap <Text style={styles.bold}>Open Accessibility Settings</Text> below.</Text>
-            <Text style={styles.onboardStep}>2.  Find <Text style={styles.bold}>Action Recorder</Text> in the list.</Text>
+            <Text style={styles.onboardStep}>2.  Find <Text style={styles.bold}>Bing Recorder</Text> in the list.</Text>
             <Text style={styles.onboardStep}>3.  Toggle it <Text style={styles.bold}>ON</Text> and confirm.</Text>
             <Text style={styles.onboardStep}>4.  Return here — the app will be ready.</Text>
           </View>
@@ -207,12 +207,10 @@ export default function App() {
                 {state.message}
               </Text>
               <Btn
-                label={active ? "Session active — use overlay controls" : "Start Automatic Recording"}
+                label={active ? "Session active — use overlay controls" : "Start Manual Recording"}
                 disabled={busy || !idle || !state.connected}
-                onPress={() => handleStartRecording(false)}
+                onPress={handleStartRecording}
               />
-              {idle && <Btn label="Start Manual Recording" secondary
-                disabled={busy || !state.connected} onPress={() => handleStartRecording(true)} />}
             </View>
 
             <Text style={styles.section}>Saved recordings</Text>
