@@ -26,8 +26,8 @@ class ActionRecorderModule : Module() {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.runOnQueue(Queues.MAIN)
 
-        AsyncFunction("startRecording") {
-            service().startRecording()
+        AsyncFunction("startRecording") { manual: Boolean? ->
+            service().startRecording(manual == true)
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("stop") { service().stop() }.runOnQueue(Queues.MAIN)

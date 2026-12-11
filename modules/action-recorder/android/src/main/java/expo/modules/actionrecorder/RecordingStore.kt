@@ -9,16 +9,36 @@ import java.util.UUID
 
 internal const val MAX_RUNS = 100
 
+internal data class TouchPoint(val x: Float, val y: Float)
+
+internal data class RecordedTouch(val points: List<TouchPoint>, val duration: Long) {
+    fun json() = JSONObject().put("duration", duration).put("points", JSONArray().apply {
+        points.forEach { put(JSONArray().put(it.x.toDouble()).put(it.y.toDouble())) }
+    })
+
+    companion object {
+        fun read(json: JSONObject): RecordedTouch {
+            val points = json.getJSONArray("points")
+            return RecordedTouch(List(points.length()) { index ->
+                val point = points.getJSONArray(index)
+                TouchPoint(point.getDouble(0).toFloat(), point.getDouble(1).toFloat())
+            }, json.getLong("duration"))
+        }
+    }
+}
+
 internal data class Step(
     val action: String, val id: String?, val widget: String?, val before: String,
     val after: String, val delay: Long, val x: Int = -1, val y: Int = -1,
     val scrollDirectionKnown: Boolean? = null,
+    val touch: RecordedTouch? = null,
 ) {
     fun json() = JSONObject()
         .put("action", action).put("id", id ?: JSONObject.NULL)
         .put("widget", widget ?: JSONObject.NULL).put("before", before).put("after", after)
         .put("delayMs", delay).put("x", x).put("y", y)
         .put("scrollDirectionKnown", scrollDirectionKnown ?: JSONObject.NULL)
+        .put("touch", touch?.json() ?: JSONObject.NULL)
 
     companion object {
         fun read(json: JSONObject) = Step(
@@ -28,6 +48,7 @@ internal data class Step(
             json.optString("before", ""), json.optString("after", ""),
             json.getLong("delayMs"), json.optInt("x", -1), json.optInt("y", -1),
             json.takeUnless { it.isNull("scrollDirectionKnown") }?.optBoolean("scrollDirectionKnown"),
+            json.optJSONObject("touch")?.let(RecordedTouch::read),
         )
     }
 }

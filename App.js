@@ -116,7 +116,7 @@ export default function App() {
     ]);
   }
 
-  async function handleStartRecording() {
+  async function handleStartRecording(manual) {
     if (!state.connected) {
       Alert.alert("Accessibility service required",
         "Enable Action Recorder in Accessibility Settings first.", [
@@ -128,7 +128,7 @@ export default function App() {
     panPos.setValue({ x: 0, y: 0 });
     panPos.setOffset({ x: 0, y: 0 });
     setShowPanel(true);
-    run(() => recorder.startRecording());
+    run(() => recorder.startRecording(manual));
   }
 
   async function handleReplay(item) {
@@ -207,15 +207,17 @@ export default function App() {
                 {state.message}
               </Text>
               <Btn
-                label={active ? "Session active — use overlay controls" : "Start Recording"}
+                label={active ? "Session active — use overlay controls" : "Start Automatic Recording"}
                 disabled={busy || !idle || !state.connected}
-                onPress={handleStartRecording}
+                onPress={() => handleStartRecording(false)}
               />
+              {idle && <Btn label="Start Manual Recording" secondary
+                disabled={busy || !state.connected} onPress={() => handleStartRecording(true)} />}
             </View>
 
             <Text style={styles.section}>Saved recordings</Text>
             {recordings.length === 0 ? (
-              <Text style={styles.subheading}>No recordings yet. Tap Start Recording to begin.</Text>
+              <Text style={styles.subheading}>No recordings yet.</Text>
             ) : recordings.map(item => (
               <View style={styles.card} key={item.id}>
                 <Text style={styles.cardTitle}>{item.name}</Text>
