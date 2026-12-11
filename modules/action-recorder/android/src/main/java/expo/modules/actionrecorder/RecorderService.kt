@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -362,10 +363,29 @@ class RecorderService : AccessibilityService() {
             val bounds = Rect().also(root::getBoundsInScreen).takeUnless { it.isEmpty } ?: return null
             if (!useScrollArea) return bounds
             val web = findWebViewBounds(root, bounds, bounds.centerX(), bounds.centerY())
-            web?.takeIf { it.height() >= bounds.height() / 2 } ?: bounds
+            swipeBounds(web?.takeIf { it.height() >= bounds.height() / 2 } ?: bounds, bounds)
         } finally {
             root.recycle()
         }
+    }
+
+    private fun swipeBounds(scrollArea: Rect, window: Rect): Rect? {
+        val metrics = runCatching {
+            getSystemService(WindowManager::class.java)?.maximumWindowMetrics
+        }.getOrNull()
+        val edge = (8 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val bottomClearance = (32 * resources.displayMetrics.density).toInt()
+        val mask = WindowInsets.Type.systemBars() or WindowInsets.Type.systemGestures() or
+            WindowInsets.Type.mandatorySystemGestures()
+        val insets = metrics?.windowInsets?.getInsetsIgnoringVisibility(mask)
+        val usable = Rect(metrics?.bounds ?: window).apply {
+            left += (insets?.left ?: 0) + edge
+            top += (insets?.top ?: 0) + edge
+            right -= (insets?.right ?: 0) + edge
+            bottom -= maxOf(insets?.bottom ?: 0, bottomClearance) + edge
+        }
+        if (usable.isEmpty || !usable.intersect(window)) return null
+        return if (usable.intersect(scrollArea)) usable else null
     }
 
     private fun armManualClick() {
@@ -728,7 +748,7 @@ class RecorderService : AccessibilityService() {
         val rootBounds = Rect()
         val webTarget = step.widget == WEB_VIEW_CLASS || step.id == "$BING_PACKAGE:id/edge_web_view"
         var webBounds: Rect? = null
-        val bounds = try {
+        val scrollArea = try {
             if (root.packageName?.toString() != BING_PACKAGE) return false
             root.getBoundsInScreen(rootBounds)
             if (webTarget || step.id == null || step.action == "scroll_forward") {
@@ -746,6 +766,7 @@ class RecorderService : AccessibilityService() {
         } finally {
             root.recycle()
         }
+        val bounds = swipeBounds(scrollArea, rootBounds) ?: return false
         if (bounds.width() < 2 || bounds.height() < 2) return false
 
         // Older recordings saved the WebView's placeholder delta as scroll_up.
