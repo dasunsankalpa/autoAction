@@ -28,6 +28,7 @@ private const val SETTLE_MS = 800L
 private const val REPLAY_TIMEOUT_MS = 8000L
 private const val SCROLL_BURST_GAP_MS = 140L
 private const val POST_CLICK_WAIT_MS = 3000L
+private const val CLICK_TARGET_WAIT_MS = 2500L
 private const val WEB_VIEW_CLASS = "android.webkit.WebView"
 private const val BING_HOME_ACTIVITY = "com.microsoft.sapphire.app.main.MainSapphireActivity"
 
@@ -42,16 +43,23 @@ class RecorderService : AccessibilityService() {
     }
     private data class BingWindow(val id: Int, val activity: String, val openedAt: Long)
     private data class ScrollSource(val window: Int, val node: Int)
+    private data class CapturedScroll(val action: String, val distance: Long)
+    private enum class ScrollSize(val label: String, val fraction: Float) {
+        SHORT("Short", 0.22f), MEDIUM("Medium", 0.42f), LONG("Long", 0.62f),
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     private val store by lazy { RecordingStore(this) }
     private var overlay: LinearLayout? = null
     private var overlayMode: String? = null
     private var manualRecording = false
+    private var manualScrollSize = ScrollSize.MEDIUM
+    private var manualScrollDown = true
+    private var manualScrollCount = 0
     private var touchOverlay: ManualGestureView? = null
     private var manualInFlight: RecordedTouch? = null
     private var stopAfterManual = false
-    private val touchTimeout = Runnable { cancelManualTouch("Selection timed out. Tap Click or Scroll to try again.") }
+    private val touchTimeout = Runnable { cancelManualTouch("Selection timed out. Tap Click to try again.") }
     private var mode = "idle"
     private var message = "Choose Automatic or Manual recording, then open Bing."
     private var recordingStartedAt = 0L
@@ -67,6 +75,7 @@ class RecorderService : AccessibilityService() {
     private var replayIndex = 0
     private var nextActionAt = 0L
     private var pendingReplay: PendingReplay? = null
+    private var clickRetryUntil = 0L
     private var pauseAt = 0L
     private var pauseRequested = false
 
@@ -105,6 +114,7 @@ class RecorderService : AccessibilityService() {
     internal fun startRecording(manual: Boolean = false) {
         check(mode == "idle") { "Finish the current session first." }
         manualRecording = manual
+        manualScrollCount = 0
         recordingStartedAt = now()
         lastCapture = recordingStartedAt
         scrollBurstUntil = 0L
@@ -123,6 +133,7 @@ class RecorderService : AccessibilityService() {
         check(mode == "idle") { "Finish the current session first." }
         replay = recording
         replayIndex = 0
+        clickRetryUntil = 0L
         pauseRequested = false
         nextActionAt = now() + 3000L
         mode = "replaying"
@@ -178,6 +189,7 @@ class RecorderService : AccessibilityService() {
                     setBackCapture(!manualRecording)
                 } else {
                     nextActionAt += pausedFor
+                    if (clickRetryUntil > 0) clickRetryUntil += pausedFor
                     mode = "replaying"
                     message = "Replay resumed."
                 }
@@ -214,20 +226,26 @@ class RecorderService : AccessibilityService() {
             ) return
             val source = event.source
             try {
+                val scroll = if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+                    scrollAction(event, source) ?: return
+                else null
                 val action = when (event.eventType) {
                     AccessibilityEvent.TYPE_VIEW_CLICKED -> "click"
                     AccessibilityEvent.TYPE_VIEW_LONG_CLICKED -> "long_click"
-                    else -> scrollAction(event, source) ?: return
+                    else -> checkNotNull(scroll).action
                 }
                 val bounds = Rect()
                 source?.getBoundsInScreen(bounds)
                 val cx = if (!bounds.isEmpty) bounds.centerX() else -1
                 val cy = if (!bounds.isEmpty) bounds.centerY() else -1
                 val selector = if (source != null) structuralTarget(source) else null
-                val screenInfo = rootInActiveWindow?.let { root ->
-                    try { root.packageName?.toString() ?: BING_PACKAGE } finally { root.recycle() }
-                } ?: BING_PACKAGE
-                enqueue(action, selector, screenInfo, event.eventTime, cx, cy)
+                val label = if (scroll == null && !event.isPassword) {
+                    clickLabelFingerprint(source, event.text.firstOrNull().takeIf { selector == null })
+                } else null
+                enqueue(
+                    action, selector, BING_PACKAGE, event.eventTime, cx, cy,
+                    clickLabel = label, scrollDistance = scroll?.distance ?: 0L,
+                )
             } finally {
                 source?.recycle()
             }
@@ -311,30 +329,32 @@ class RecorderService : AccessibilityService() {
         }
     }
 
-    private fun bingTouchBounds(): Rect? {
+    private fun bingTouchBounds(useScrollArea: Boolean = false): Rect? {
         val focusedApp = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }
         val root = if (focusedApp != null) focusedApp.root else rootInActiveWindow
         root ?: return null
         return try {
-            if (root.packageName?.toString() != BING_PACKAGE) null
-            else Rect().also(root::getBoundsInScreen).takeUnless { it.isEmpty }
+            if (root.packageName?.toString() != BING_PACKAGE) return null
+            val bounds = Rect().also(root::getBoundsInScreen).takeUnless { it.isEmpty } ?: return null
+            if (!useScrollArea) return bounds
+            val web = findWebViewBounds(root, bounds, bounds.centerX(), bounds.centerY())
+            web?.takeIf { it.height() >= bounds.height() / 2 } ?: bounds
         } finally {
             root.recycle()
         }
     }
 
-    private fun armManualTouch(action: String) {
+    private fun armManualClick() {
         if (mode != "recording" || !manualRecording || touchOverlay != null || manualInFlight != null) return
         val bounds = bingTouchBounds()
         if (bounds == null) {
             showManualMessage("Open Bing to record this action.")
             return
         }
-        val scroll = action == "manual_scroll"
-        val captureView = ManualGestureView(this, scroll, { bingTouchBounds() != null }) { touch, time ->
+        val captureView = ManualGestureView(this, { bingTouchBounds() != null }) { touch, time ->
             if (touchOverlay != null) {
                 removeTouchOverlay()
-                if (mode == "recording") completeManualTouch(action, touch, time)
+                if (mode == "recording") completeManualTouch("click", touch, time)
             }
         }
         val params = WindowManager.LayoutParams(
@@ -353,16 +373,32 @@ class RecorderService : AccessibilityService() {
             checkNotNull(getSystemService(WindowManager::class.java)).addView(captureView, params)
             touchOverlay = captureView
             handler.postDelayed(touchTimeout, 15_000L)
-            showManualMessage(if (scroll) "Swipe in Bing to record the scroll." else "Tap your target in Bing.")
+            showManualMessage("Tap your target in Bing.")
         } catch (error: RuntimeException) {
             Log.w("RecorderService", "Could not arm manual recording.", error)
             cancelManualTouch("Could not start touch capture. Try again.")
         }
     }
 
+    private fun recordManualScroll() {
+        if (mode != "recording" || !manualRecording || touchOverlay != null || manualInFlight != null) return
+        val bounds = bingTouchBounds(useScrollArea = true)
+        if (bounds == null || bounds.height() < 2) {
+            showManualMessage("Open a scrollable page in Bing.")
+            return
+        }
+        val distance = (bounds.height() - 1) * manualScrollSize.fraction
+        val half = if (manualScrollDown) distance / 2 else -distance / 2
+        val centerX = bounds.exactCenterX()
+        val centerY = bounds.exactCenterY()
+        val points = listOf(TouchPoint(centerX, centerY + half), TouchPoint(centerX, centerY - half))
+        hideOverlay()
+        completeManualTouch("manual_scroll", RecordedTouch(points, swipeDuration(distance)), now())
+    }
+
     private fun completeManualTouch(action: String, touch: RecordedTouch?, time: Long) {
         if (touch == null || !canPlayTouch(touch)) {
-            cancelManualTouch(if (action == "click") "Click needs one tap in Bing." else "Scroll needs one swipe in Bing.")
+            cancelManualTouch(if (action == "click") "Click needs one tap in Bing." else "The swipe area is no longer in Bing.")
             return
         }
         manualInFlight = touch
@@ -370,6 +406,11 @@ class RecorderService : AccessibilityService() {
             override fun onCompleted(gestureDescription: GestureDescription) {
                 if (manualInFlight !== touch) return
                 if (enqueue(action, null, BING_PACKAGE, time, touch = touch)) {
+                    if (action == "manual_scroll") {
+                        manualScrollCount++
+                        val pixels = kotlin.math.abs(touch.points.first().y - touch.points.last().y).toInt()
+                        showManualMessage("Scroll $manualScrollCount recorded ($pixels px swipe).")
+                    }
                     Log.d("RecorderService", "Recorded manual $action with ${touch.points.size} points")
                 }
                 finishManualTouch()
@@ -429,24 +470,24 @@ class RecorderService : AccessibilityService() {
         for (index in 1 until points.size) lineTo(points[index].x, points[index].y)
     }
 
-    private fun scrollAction(event: AccessibilityEvent, source: AccessibilityNodeInfo?): String? {
+    private fun scrollAction(event: AccessibilityEvent, source: AccessibilityNodeInfo?): CapturedScroll? {
         if (event.className?.toString() == WEB_VIEW_CLASS &&
             event.scrollX == 0 && event.scrollY == 0 &&
             event.maxScrollX == 0 && event.maxScrollY == 0 &&
             event.scrollDeltaX in -2..0 && event.scrollDeltaY in -2..0
         ) {
-            return "scroll_forward"
+            return CapturedScroll("scroll_forward", 0L)
         }
-        val key = ScrollSource(event.windowId, source?.hashCode() ?: event.className.hashCode())
+        val key = ScrollSource(event.windowId, source?.hashCode() ?: event.className?.hashCode() ?: 0)
         val previous = scrollPositions.put(key, event.scrollX to event.scrollY)
         if (scrollPositions.size > 64) scrollPositions.remove(scrollPositions.keys.first())
         val x = scrollDelta(event.scrollDeltaX, event.scrollX, previous?.first)
         val y = scrollDelta(event.scrollDeltaY, event.scrollY, previous?.second)
         return when {
-            kotlin.math.abs(y.toLong()) >= kotlin.math.abs(x.toLong()) && y > 0 -> "scroll_down"
-            kotlin.math.abs(y.toLong()) >= kotlin.math.abs(x.toLong()) && y < 0 -> "scroll_up"
-            x > 0 -> "scroll_right"
-            x < 0 -> "scroll_left"
+            kotlin.math.abs(y.toLong()) >= kotlin.math.abs(x.toLong()) && y > 0 -> CapturedScroll("scroll_down", y.toLong())
+            kotlin.math.abs(y.toLong()) >= kotlin.math.abs(x.toLong()) && y < 0 -> CapturedScroll("scroll_up", -y.toLong())
+            x > 0 -> CapturedScroll("scroll_right", x.toLong())
+            x < 0 -> CapturedScroll("scroll_left", -x.toLong())
             else -> null
         }
     }
@@ -460,6 +501,7 @@ class RecorderService : AccessibilityService() {
     private fun enqueue(
         action: String, selector: Target?, screen: String, actionTime: Long = now(),
         x: Int = -1, y: Int = -1, touch: RecordedTouch? = null,
+        clickLabel: String? = null, scrollDistance: Long = 0L,
     ): Boolean {
         val time = now()
         if (actionTime < recordingStartedAt || actionTime > time) return false
@@ -470,11 +512,12 @@ class RecorderService : AccessibilityService() {
             selector?.id == previous.id && orderedTime < scrollBurstUntil
         ) {
             scrollBurstUntil = orderedTime + SCROLL_BURST_GAP_MS
+            captured[captured.lastIndex] = previous.copy(scrollDistance = previous.scrollDistance + scrollDistance)
             return false
         }
         val delay = orderedTime - lastCapture
         val directionKnown = if (isScroll) action != "scroll_forward" else null
-        captured.add(Step(action, selector?.id, selector?.widget, screen, screen, delay, x, y, directionKnown, touch))
+        captured.add(Step(action, selector?.id, selector?.widget, screen, screen, delay, x, y, directionKnown, touch, clickLabel, scrollDistance))
         scrollBurstUntil = if (isScroll) orderedTime + SCROLL_BURST_GAP_MS else 0L
         lastCapture = orderedTime
         if (action == "click" || action == "long_click") lastClickAt = actionTime
@@ -493,7 +536,7 @@ class RecorderService : AccessibilityService() {
             return
         }
         advanceReplay(time)
-        if (pendingReplay?.let { it.step.touch != null && it.settleAt == null } != true) showOverlay()
+        if (pendingReplay?.let { it.settleAt == null } != true) showOverlay()
     }
 
     private fun advanceReplay(time: Long) {
@@ -533,7 +576,6 @@ class RecorderService : AccessibilityService() {
         Log.d("Replay", "Step ${replayIndex + 1}: ${step.action}, view=${step.id}")
         val touch = step.touch
         val accepted = if (touch != null) {
-            hideOverlay()
             canPlayTouch(touch) && dispatchReplayGesture(attempt, touch.path(), touch.duration)
         } else when (step.action) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK).also {
@@ -544,7 +586,23 @@ class RecorderService : AccessibilityService() {
                 replayScrollGesture(attempt)
             else -> false
         }
-        if (!accepted) failReplayStep("No usable Bing target or Android rejected the action.")
+        if (!accepted) {
+            if (step.isAutomaticClick()) retryAutomaticClick(time)
+            else failReplayStep("No usable Bing target or Android rejected the action.")
+        }
+    }
+
+    private fun Step.isAutomaticClick() = touch == null && (action == "click" || action == "long_click")
+
+    private fun retryAutomaticClick(time: Long) {
+        pendingReplay = null
+        if (clickRetryUntil == 0L) clickRetryUntil = time + CLICK_TARGET_WAIT_MS
+        if (time < clickRetryUntil) {
+            nextActionAt = time + 250L
+            message = "Waiting for the Bing item at step ${replayIndex + 1}."
+        } else {
+            failReplayStep("The recorded Bing item could not be clicked on the current screen.")
+        }
     }
 
     private fun failReplayStep(reason: String) {
@@ -555,29 +613,30 @@ class RecorderService : AccessibilityService() {
 
     private fun replayGesture(attempt: PendingReplay): Boolean {
         val step = attempt.step
-        if (step.x >= 0 && step.y >= 0) {
-            val duration = if (step.action == "long_click") 600L else 120L
-            val path = Path().apply { moveTo(step.x.toFloat(), step.y.toFloat()) }
-            return dispatchReplayGesture(attempt, path, duration)
-        }
-        if (step.id != null) {
-            val root = rootInActiveWindow ?: return false
-            try {
-                val node = findNode(root, step.id) ?: return false
+        val window = bingTouchBounds() ?: return false
+        var x = step.x
+        var y = step.y
+        if (step.id != null || step.clickLabel != null) {
+            inspectScreen(this, BING_PACKAGE).use { screen ->
+                val node = screen.clickTarget(step) ?: return false
                 val actionId = if (step.action == "long_click")
-                    android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK
-                else android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK
-                return node.performAction(actionId).also {
-                    if (it) attempt.settleAt = now() + SETTLE_MS
+                    AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
+                if (node.performAction(actionId)) {
+                    clickRetryUntil = 0L
+                    attempt.settleAt = now() + SETTLE_MS
+                    Log.d("Replay", "Bing accepted click on the current node for step ${replayIndex + 1}")
+                    return true
                 }
-            } finally { root.recycle() }
+                val bounds = Rect().also(node::getBoundsInScreen)
+                if (bounds.isEmpty || !bounds.intersect(window)) return false
+                x = bounds.centerX()
+                y = bounds.centerY()
+            }
         }
-        return false
-    }
-
-    private fun findNode(root: android.view.accessibility.AccessibilityNodeInfo, viewId: String): android.view.accessibility.AccessibilityNodeInfo? {
-        val results = root.findAccessibilityNodeInfosByViewId(viewId)
-        return results?.firstOrNull { it.isVisibleToUser && it.isEnabled }
+        if (!window.contains(x, y)) return false
+        val duration = if (step.action == "long_click") 600L else 120L
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        return dispatchReplayGesture(attempt, path, duration)
     }
 
     private fun replayScrollGesture(attempt: PendingReplay): Boolean {
@@ -590,13 +649,13 @@ class RecorderService : AccessibilityService() {
             if (root.packageName?.toString() != BING_PACKAGE) return false
             root.getBoundsInScreen(rootBounds)
             if (webTarget || step.id == null || step.action == "scroll_forward") {
-                webBounds = findWebViewBounds(root, rootBounds, step)
+                webBounds = findWebViewBounds(root, rootBounds, step.x, step.y)
             }
             val matching = step.id?.let { root.findAccessibilityNodeInfosByViewId(it) }.orEmpty()
             val targetBounds = try {
                 matching.asSequence().filter { it.isVisibleToUser }.map { node ->
                     Rect().also(node::getBoundsInScreen)
-                }.firstOrNull { it.intersect(rootBounds) }
+                }.firstOrNull { !it.isEmpty && it.intersect(rootBounds) }
             } finally {
                 matching.forEach(AccessibilityNodeInfo::recycle)
             }
@@ -614,7 +673,10 @@ class RecorderService : AccessibilityService() {
             step.action == "scroll_down" || step.action == "scroll_right"
         val min = (if (horizontal) bounds.left else bounds.top).toFloat()
         val max = (if (horizontal) bounds.right else bounds.bottom).toFloat() - 1f
-        val halfDistance = (max - min) * 0.23f
+        val measured = step.scrollDistance > 0L
+        val distance = if (measured) step.scrollDistance.toFloat().coerceAtMost((max - min) * 0.75f)
+            else (max - min) * 0.46f
+        val halfDistance = distance / 2f
         val savedAnchor = (if (horizontal) step.x else step.y).toFloat()
         val anchor = (savedAnchor.takeIf { it in min..max } ?: (min + max) / 2f)
             .coerceIn(min + halfDistance, max - halfDistance)
@@ -635,10 +697,13 @@ class RecorderService : AccessibilityService() {
             }
         }
         Log.d("Replay", "Swipe ${step.action} from $start to $end at $crossAxis in $bounds (axis=${if (horizontal) "x" else "y"})")
-        return dispatchReplayGesture(attempt, path, 450L)
+        return dispatchReplayGesture(attempt, path, if (measured) swipeDuration(distance) else 450L)
     }
 
-    private fun findWebViewBounds(root: AccessibilityNodeInfo, window: Rect, step: Step): Rect? {
+    private fun swipeDuration(distance: Float): Long =
+        (distance * 1.4f).toLong().coerceIn(360L, 1400L)
+
+    private fun findWebViewBounds(root: AccessibilityNodeInfo, window: Rect, x: Int, y: Int): Rect? {
         val nodes = mutableListOf(root)
         var largest: Rect? = null
         try {
@@ -647,8 +712,8 @@ class RecorderService : AccessibilityService() {
                 val node = nodes[index++]
                 if (node.className?.toString() == WEB_VIEW_CLASS && node.isVisibleToUser) {
                     val bounds = Rect().also(node::getBoundsInScreen)
-                    if (bounds.intersect(window)) {
-                        if (bounds.contains(step.x, step.y)) return bounds
+                    if (!bounds.isEmpty && bounds.intersect(window)) {
+                        if (bounds.contains(x, y)) return bounds
                         val previous = largest
                         if (previous == null || bounds.width() * bounds.height() > previous.width() * previous.height()) {
                             largest = bounds
@@ -665,15 +730,19 @@ class RecorderService : AccessibilityService() {
     }
 
     private fun dispatchReplayGesture(attempt: PendingReplay, path: Path, duration: Long): Boolean {
+        hideOverlay()
         return dispatchTouch(path, duration, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription) {
                 if (pendingReplay !== attempt) return
+                clickRetryUntil = 0L
                 Log.d("Replay", "Android completed gesture for step ${replayIndex + 1}")
                 attempt.settleAt = now() + SETTLE_MS
             }
 
             override fun onCancelled(gestureDescription: GestureDescription) {
-                if (pendingReplay === attempt) failReplayStep("Android cancelled the gesture.")
+                if (pendingReplay !== attempt) return
+                if (attempt.step.isAutomaticClick()) retryAutomaticClick(now())
+                else failReplayStep("Android cancelled the gesture.")
             }
         })
     }
@@ -759,11 +828,24 @@ class RecorderService : AccessibilityService() {
             "recording" -> {
                 if (manualControls) {
                     addRow()
-                    chip("Click", 0xFF_195847.toInt()) { armManualTouch("click") }
+                    chip("Click", 0xFF_195847.toInt(), ::armManualClick)
                 }
                 chip("Back", 0xFF_195847.toInt()) { recordBack(now(), fromOverlay = true) }
                 if (manualControls) {
-                    chip("Scroll", 0xFF_195847.toInt()) { armManualTouch("manual_scroll") }
+                    chip(if (manualScrollCount == 0) "Scroll" else "Scroll ($manualScrollCount)",
+                        0xFF_195847.toInt(), ::recordManualScroll)
+                    addRow()
+                    chip("Distance: ${manualScrollSize.label}", 0xFF_195847.toInt()) {
+                        val sizes = ScrollSize.entries
+                        manualScrollSize = sizes[(manualScrollSize.ordinal + 1) % sizes.size]
+                        overlayMode = null
+                        showOverlay()
+                    }
+                    chip(if (manualScrollDown) "Down" else "Up", 0xFF_195847.toInt()) {
+                        manualScrollDown = !manualScrollDown
+                        overlayMode = null
+                        showOverlay()
+                    }
                     addRow()
                 }
                 chip("⏸ Pause", 0xFF_195847.toInt(), ::pauseToggle)

@@ -32,6 +32,8 @@ internal data class Step(
     val after: String, val delay: Long, val x: Int = -1, val y: Int = -1,
     val scrollDirectionKnown: Boolean? = null,
     val touch: RecordedTouch? = null,
+    val clickLabel: String? = null,
+    val scrollDistance: Long = 0L,
 ) {
     fun json() = JSONObject()
         .put("action", action).put("id", id ?: JSONObject.NULL)
@@ -39,6 +41,8 @@ internal data class Step(
         .put("delayMs", delay).put("x", x).put("y", y)
         .put("scrollDirectionKnown", scrollDirectionKnown ?: JSONObject.NULL)
         .put("touch", touch?.json() ?: JSONObject.NULL)
+        .put("clickLabel", clickLabel ?: JSONObject.NULL)
+        .put("scrollDistance", scrollDistance)
 
     companion object {
         fun read(json: JSONObject) = Step(
@@ -49,6 +53,8 @@ internal data class Step(
             json.getLong("delayMs"), json.optInt("x", -1), json.optInt("y", -1),
             json.takeUnless { it.isNull("scrollDirectionKnown") }?.optBoolean("scrollDirectionKnown"),
             json.optJSONObject("touch")?.let(RecordedTouch::read),
+            json.takeUnless { it.isNull("clickLabel") }?.optString("clickLabel"),
+            json.optLong("scrollDistance", 0L),
         )
     }
 }

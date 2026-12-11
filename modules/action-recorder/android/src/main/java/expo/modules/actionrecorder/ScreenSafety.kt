@@ -20,12 +20,34 @@ internal fun structuralTarget(node: AccessibilityNodeInfo): Target? {
     return Target(id, widget)
 }
 
+internal fun clickLabelFingerprint(node: AccessibilityNodeInfo?, fallback: CharSequence? = null): String? {
+    if (node?.isPassword == true) return null
+    val label = sequenceOf(node?.text, node?.contentDescription, fallback)
+        .mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+        .firstOrNull() ?: return null
+    return MessageDigest.getInstance("SHA-256").digest(label.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+}
+
 internal class SafeScreen(
     val fingerprint: String, val windowId: Int, private val nodes: List<AccessibilityNodeInfo>,
 ) : AutoCloseable {
     fun unique(target: Target): AccessibilityNodeInfo? = nodes.filter {
         it.isVisibleToUser && it.isEnabled && structuralTarget(it) == target
     }.singleOrNull()
+
+    fun clickTarget(step: Step): AccessibilityNodeInfo? {
+        val matches = nodes.filter { node ->
+            node.isVisibleToUser && node.isEnabled &&
+                (step.id == null || node.viewIdResourceName == step.id) &&
+                (step.widget == null || node.className?.toString() == step.widget) &&
+                (step.clickLabel == null || clickLabelFingerprint(node) == step.clickLabel)
+        }
+        if (matches.size <= 1) return matches.singleOrNull()
+        val actionable = if (step.action == "long_click") matches.filter { it.isLongClickable }
+            else matches.filter { it.isClickable }
+        return actionable.singleOrNull()
+    }
 
     override fun close() = nodes.forEach { it.recycle() }
 }
@@ -37,6 +59,7 @@ internal fun inspectScreen(service: AccessibilityService, target: String): SafeS
     val root = service.rootInActiveWindow ?: error("Screen not accessible.")
     val nodes = mutableListOf(root)
     return try {
+        check(root.packageName?.toString() == target) { "Bing is no longer in front." }
         val ids = sortedSetOf<String>()
         val bounds = Rect().also(root::getBoundsInScreen)
         var index = 0
