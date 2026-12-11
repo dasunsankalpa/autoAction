@@ -1,5 +1,6 @@
 package expo.modules.actionrecorder
 
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -7,12 +8,30 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
+private const val RECORDER_SETTINGS = "recorder_settings"
+private const val ACCOUNT_COUNT_KEY = "account_count"
+private const val DEFAULT_ACCOUNT_COUNT = 6
+
 class ActionRecorderModule : Module() {
     private val context get() = checkNotNull(appContext.reactContext)
     private val storage get() = RecordingStore(context)
 
     override fun definition() = ModuleDefinition {
         Name("ActionRecorder")
+
+        AsyncFunction("getAccountCount") {
+            context.getSharedPreferences(RECORDER_SETTINGS, Context.MODE_PRIVATE)
+                .getInt(ACCOUNT_COUNT_KEY, DEFAULT_ACCOUNT_COUNT)
+        }
+
+        AsyncFunction("setAccountCount") { count: Double ->
+            require(count in 1.0..Int.MAX_VALUE.toDouble() && count % 1.0 == 0.0) {
+                "Enter a positive whole number for Account Count."
+            }
+            val saved = context.getSharedPreferences(RECORDER_SETTINGS, Context.MODE_PRIVATE)
+                .edit().putInt(ACCOUNT_COUNT_KEY, count.toInt()).commit()
+            check(saved) { "Account Count could not be saved. Try again." }
+        }
 
         AsyncFunction("state") {
             RecorderService.current?.state() ?: mapOf(
