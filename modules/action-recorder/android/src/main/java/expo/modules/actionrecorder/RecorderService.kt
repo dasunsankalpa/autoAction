@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.WindowInsets
@@ -18,6 +19,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 
 internal const val BING_PACKAGE = "com.microsoft.bing"
@@ -42,6 +45,7 @@ class RecorderService : AccessibilityService() {
         var settleAt: Long? = null
     }
     private data class BingWindow(val id: Int, val activity: String)
+    private data class MacroCapture(val name: String, val appendToId: String?)
     private enum class ScrollSize(val label: String, val fraction: Float) {
         SHORT("Short", 0.22f), MEDIUM("Medium", 0.42f), LONG("Long", 0.62f),
     }
@@ -50,6 +54,8 @@ class RecorderService : AccessibilityService() {
     private val store by lazy { RecordingStore(this) }
     private var overlay: LinearLayout? = null
     private var overlayMode: String? = null
+    private var macroCapture: MacroCapture? = null
+    private var macroPicker: List<SavedMacro>? = null
     private var manualScrollSize = ScrollSize.MEDIUM
     private var manualScrollDown = true
     private var manualScrollCount = 0
@@ -97,6 +103,7 @@ class RecorderService : AccessibilityService() {
             "connected" to true, "mode" to mode, "message" to message,
             "count" to if (replay != null) replayIndex else captured.size,
             "elapsedMs" to elapsed.toDouble(),
+            "recordingMacro" to macroCapture?.name.orEmpty(),
         )
     }
 
@@ -107,13 +114,20 @@ class RecorderService : AccessibilityService() {
 
     internal fun isBingForeground(): Boolean = foregroundPackage() == BING_PACKAGE
 
-    internal fun startRecording() {
+    internal fun startRecording() = startRecording(null)
+
+    internal fun startMacroRecording(name: String, appendToId: String? = null) =
+        startRecording(MacroCapture(name, appendToId))
+
+    private fun startRecording(macro: MacroCapture?) {
         check(mode == "idle") { "Finish the current session first." }
+        macroCapture = macro
         manualScrollCount = 0
         recordingStartedAt = now()
         lastCapture = recordingStartedAt
         mode = "recording"
-        message = "Open Bing, then use Click, Back, or Scroll."
+        message = if (macro == null) "Open Bing, then use Click, Back, Scroll, or Macro Button."
+            else "Open Bing to record ${macro.name}."
         showOverlay()
     }
 
@@ -169,6 +183,7 @@ class RecorderService : AccessibilityService() {
             "recording" -> {
                 if (manualInFlight != null) return
                 removeTouchOverlay()
+                macroPicker = null
                 mode = "paused"
                 pauseAt = now()
                 message = "Recording paused."
@@ -182,13 +197,16 @@ class RecorderService : AccessibilityService() {
                     message = "Recording resumed."
                 } else {
                     nextActionAt += pausedFor
+                    pendingReplay?.takeIf { it.step.action == "wait" }?.let { wait ->
+                        wait.settleAt = wait.settleAt?.plus(pausedFor)
+                    }
                     if (clickRetryUntil > 0) clickRetryUntil += pausedFor
                     mode = "replaying"
                     message = "Replay resumed."
                 }
             }
             "replaying" -> {
-                if (pendingReplay != null) { pauseRequested = true; message = "Pausing…" }
+                if (pendingReplay?.let { it.step.action != "wait" } == true) { pauseRequested = true; message = "Pausing…" }
                 else { pauseAt = now(); pauseRequested = false; mode = "paused"; message = "Replay paused." }
             }
         }
@@ -204,6 +222,7 @@ class RecorderService : AccessibilityService() {
         } else {
             currentBingWindow = null
             if (touchOverlay != null) cancelManualTouch("Open Bing to continue recording.")
+            if (macroPicker != null) closeMacroPicker()
         }
     }
 
@@ -381,14 +400,50 @@ class RecorderService : AccessibilityService() {
         for (index in 1 until points.size) lineTo(points[index].x, points[index].y)
     }
 
-    private fun appendStep(action: String, actionTime: Long, touch: RecordedTouch? = null): Boolean {
+    private fun appendStep(action: String, actionTime: Long, touch: RecordedTouch? = null, macroId: String? = null): Boolean {
         if (actionTime < recordingStartedAt || actionTime > now()) return false
         val orderedTime = maxOf(actionTime, lastCapture)
         val delay = orderedTime - lastCapture
-        captured.add(Step(action, null, null, BING_PACKAGE, BING_PACKAGE, delay, touch = touch))
+        captured.add(Step(action, null, null, BING_PACKAGE, BING_PACKAGE, delay, touch = touch, macroId = macroId))
         lastCapture = orderedTime
         message = "Recorded ${captured.size} actions."
         return true
+    }
+
+    private fun openMacroPicker() {
+        if (mode != "recording" || macroCapture != null || manualInFlight != null || touchOverlay != null) return
+        if (!isBingForeground()) {
+            showManualMessage("Open Bing to insert a macro.")
+            return
+        }
+        try {
+            val macros = store.macros()
+            if (macros.isEmpty()) {
+                showManualMessage("Create a macro in Bing Recorder first.")
+                return
+            }
+            macroPicker = macros
+            overlayMode = null
+            showOverlay()
+        } catch (error: Exception) {
+            Log.w("RecorderService", "Could not load the macro picker.", error)
+            showManualMessage("Could not load saved macros.")
+        }
+    }
+
+    private fun closeMacroPicker() {
+        macroPicker = null
+        overlayMode = null
+        showOverlay()
+    }
+
+    private fun insertMacro(macro: SavedMacro) {
+        if (mode == "recording" && macroCapture == null && isBingForeground() &&
+            appendStep("macro", now(), macroId = macro.id)
+        ) {
+            showManualMessage("Inserted ${macro.name}.")
+        } else showManualMessage("Open Bing to insert a macro.")
+        closeMacroPicker()
     }
 
     private fun advance() {
@@ -482,6 +537,10 @@ class RecorderService : AccessibilityService() {
                 }
             }
             "click", "long_click" -> replayGesture(attempt)
+            "wait" -> {
+                attempt.settleAt = time + step.waitMs
+                true
+            }
             "scroll_down", "scroll_up", "scroll_left", "scroll_right", "scroll_forward" ->
                 replayScrollGesture(attempt)
             else -> false
@@ -682,12 +741,16 @@ class RecorderService : AccessibilityService() {
 
     private fun finishRecording(reason: String) {
         removeTouchOverlay()
+        macroPicker = null
         if (captured.isEmpty()) { finish("$reason No actions captured."); return }
         try {
-            store.save(BING_PACKAGE, captured.toList())
+            val macro = macroCapture
+            val steps = captured.toList()
+            if (macro == null) store.save(BING_PACKAGE, steps)
+            else store.saveMacro(macro.name, steps, macro.appendToId)
             val count = captured.size
-            captured.clear()
-            finish("$reason Saved $count actions.")
+            finish(if (macro == null) "$reason Saved $count actions."
+                else "$reason Saved ${macro.name} ($count actions captured).")
         } catch (_: Exception) {
             mode = "unsaved"
             hideOverlay()
@@ -699,6 +762,8 @@ class RecorderService : AccessibilityService() {
         removeTouchOverlay()
         manualInFlight = null
         stopAfterManual = false
+        macroCapture = null
+        macroPicker = null
         mode = "idle"; pendingReplay = null; replay = null
         bingRecoveryDeadline = null
         captured.clear(); message = reason; hideOverlay()
@@ -721,6 +786,7 @@ class RecorderService : AccessibilityService() {
         hideOverlay()
         val ctx = this
         val manualControls = mode == "recording"
+        val choices = macroPicker
         val pill = LinearLayout(ctx).apply {
             orientation = if (manualControls) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -737,6 +803,7 @@ class RecorderService : AccessibilityService() {
         fun chip(label: String, color: Int, action: () -> Unit) {
             val btn = Button(ctx).apply {
                 text = label; isAllCaps = false; textSize = 12f
+                if (choices != null) { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
                 setTextColor(0xFF_FFFFFF.toInt())
                 background = android.graphics.drawable.GradientDrawable().apply {
                     setColor(color); cornerRadius = 40f
@@ -745,11 +812,27 @@ class RecorderService : AccessibilityService() {
                 setOnClickListener { action() }
             }
             row.addView(btn, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
+                if (choices != null) LinearLayout.LayoutParams.MATCH_PARENT else LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(4, 0, 4, 0) })
         }
-        when (mode) {
+        if (choices != null && manualControls) {
+            pill.addView(TextView(ctx).apply {
+                text = "Select a macro"
+                textSize = 16f
+                setTextColor(0xFF_FFFFFF.toInt())
+                gravity = Gravity.CENTER
+            })
+            val list = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            val metrics = resources.displayMetrics
+            val pickerWidth = minOf((320 * metrics.density).toInt(), metrics.widthPixels - pill.paddingLeft - pill.paddingRight)
+            val listHeight = if (choices.size > 3) metrics.heightPixels / 3 else LinearLayout.LayoutParams.WRAP_CONTENT
+            pill.addView(ScrollView(ctx).apply { addView(list) }, LinearLayout.LayoutParams(pickerWidth, listHeight))
+            row = list
+            choices.forEach { macro -> chip(macro.name, 0xFF_195847.toInt()) { insertMacro(macro) } }
+            row = pill
+            chip("Cancel", 0xFF_5a1a1a.toInt(), ::closeMacroPicker)
+        } else when (mode) {
             "recording" -> {
                 addRow()
                 chip("Click", 0xFF_195847.toInt(), ::armManualClick)
@@ -769,6 +852,7 @@ class RecorderService : AccessibilityService() {
                     showOverlay()
                 }
                 addRow()
+                if (macroCapture == null) chip("Macro Button", 0xFF_195847.toInt(), ::openMacroPicker)
                 chip("⏸ Pause", 0xFF_195847.toInt(), ::pauseToggle)
                 chip("⏹ Stop", 0xFF_7a3010.toInt(), ::stop)
                 chip("✕", 0xFF_5a1a1a.toInt(), ::cancel)
@@ -798,6 +882,10 @@ class RecorderService : AccessibilityService() {
             overlayMode = mode
         } catch (error: RuntimeException) {
             Log.w("RecorderService", "Could not show the session controls.", error)
+            if (choices != null) {
+                showManualMessage("Could not open the macro picker.")
+                closeMacroPicker()
+            }
         }
     }
 

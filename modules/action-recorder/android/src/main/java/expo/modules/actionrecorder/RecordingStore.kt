@@ -34,8 +34,15 @@ internal data class Step(
     val touch: RecordedTouch? = null,
     val clickLabel: String? = null,
     val scrollDistance: Long = 0L,
+    val macroId: String? = null,
+    val waitMs: Long = 0L,
 ) {
-    fun json() = JSONObject()
+    fun json(): JSONObject {
+        if (action == "macro") return JSONObject()
+            .put("action", action).put("macroId", requireNotNull(macroId)).put("delayMs", delay)
+        if (action == "wait") return JSONObject()
+            .put("action", action).put("waitMs", waitMs).put("delayMs", delay)
+        return JSONObject()
         .put("action", action).put("id", id ?: JSONObject.NULL)
         .put("widget", widget ?: JSONObject.NULL).put("before", before).put("after", after)
         .put("delayMs", delay).put("x", x).put("y", y)
@@ -43,6 +50,7 @@ internal data class Step(
         .put("touch", touch?.json() ?: JSONObject.NULL)
         .put("clickLabel", clickLabel ?: JSONObject.NULL)
         .put("scrollDistance", scrollDistance)
+    }
 
     companion object {
         fun read(json: JSONObject) = Step(
@@ -55,6 +63,8 @@ internal data class Step(
             json.optJSONObject("touch")?.let(RecordedTouch::read),
             json.takeUnless { it.isNull("clickLabel") }?.optString("clickLabel"),
             json.optLong("scrollDistance", 0L),
+            json.takeUnless { it.isNull("macroId") }?.getString("macroId"),
+            json.optLong("waitMs"),
         )
     }
 }
@@ -69,6 +79,19 @@ internal data class Recording(val id: String, val name: String, val target: Stri
             val steps = json.getJSONArray("steps")
             return Recording(json.getString("id"), json.getString("name"), json.getString("target"),
                 json.getLong("created"), List(steps.length()) { Step.read(steps.getJSONObject(it)) })
+        }
+    }
+}
+
+internal data class SavedMacro(val id: String, val name: String, val steps: List<Step>) {
+    fun json() = JSONObject().put("id", id).put("name", name)
+        .put("steps", JSONArray().apply { steps.forEach { put(it.json()) } })
+
+    companion object {
+        fun read(json: JSONObject): SavedMacro {
+            val steps = json.getJSONArray("steps")
+            return SavedMacro(json.getString("id"), json.getString("name"),
+                List(steps.length()) { Step.read(steps.getJSONObject(it)) })
         }
     }
 }
@@ -113,6 +136,98 @@ internal class RecordingStore(context: Context) {
         val entries = read().getJSONArray("recordings")
         return List(entries.length()) { Recording.read(entries.getJSONObject(it)) }.asReversed()
     }
+
+    fun macros(): List<SavedMacro> {
+        val entries = read().optJSONArray("macros") ?: return emptyList()
+        return List(entries.length()) { SavedMacro.read(entries.getJSONObject(it)) }
+    }
+
+    fun prepareReplay(id: String): Recording {
+        val recording = recordings().firstOrNull { it.id == id } ?: error("Recording no longer exists.")
+        check(recording.steps.isNotEmpty()) { "This recording has no actions." }
+        if (recording.steps.none { it.action == "macro" }) return recording
+        val library = macros().associateBy(SavedMacro::id)
+        return recording.copy(steps = recording.steps.flatMap { step ->
+            if (step.action != "macro") listOf(step)
+            else {
+                val macro = library[step.macroId] ?: error("A macro used by this recording is missing.")
+                check(macro.steps.isNotEmpty()) { "Macro ${macro.name} has no steps." }
+                macro.steps.mapIndexed { index, action ->
+                    if (index == 0) action.copy(delay = step.delay) else action
+                }
+            }
+        })
+    }
+
+    fun validateMacroName(title: String): String = title.trim().also { name ->
+        require(name.isNotEmpty() && name.length <= 80 && name.none(Char::isISOControl)) {
+            "Enter a macro name of 1 to 80 characters."
+        }
+    }
+
+    fun saveMacro(title: String, steps: List<Step>, appendToId: String?) = edit { state ->
+        val entries = state.optJSONArray("macros") ?: JSONArray().also { state.put("macros", it) }
+        if (appendToId == null) {
+            val name = validateMacroName(title)
+            require((0 until entries.length()).none { entries.getJSONObject(it).getString("name").equals(name, true) }) {
+                "A macro with that name already exists."
+            }
+            entries.put(SavedMacro(UUID.randomUUID().toString(), name, steps).json())
+        } else {
+            val index = macroIndex(entries, appendToId)
+            val existing = SavedMacro.read(entries.getJSONObject(index))
+            // The delay before the first appended action includes time spent reopening Bing.
+            val appended = steps.mapIndexed { position, step ->
+                if (position == 0) step.copy(delay = 0L) else step
+            }
+            entries.put(index, existing.copy(steps = existing.steps + appended).json())
+        }
+    }
+
+    fun renameMacro(id: String, title: String) = edit { state ->
+        val entries = state.optJSONArray("macros") ?: JSONArray()
+        val index = macroIndex(entries, id)
+        val name = validateMacroName(title)
+        require((0 until entries.length()).none {
+            it != index && entries.getJSONObject(it).getString("name").equals(name, true)
+        }) { "A macro with that name already exists." }
+        entries.getJSONObject(index).put("name", name)
+    }
+
+    fun editMacro(id: String, order: List<Map<String, Double>>) = edit { state ->
+        val entries = state.optJSONArray("macros") ?: JSONArray()
+        val index = macroIndex(entries, id)
+        val existing = SavedMacro.read(entries.getJSONObject(index))
+        require(order.isNotEmpty()) { "A macro needs at least one step." }
+        val steps = order.map { item ->
+            val position = item["index"]
+            val wait = item["waitMs"]
+            when {
+                position != null && wait == null && position in 0.0..existing.steps.lastIndex.toDouble() &&
+                    position % 1.0 == 0.0 ->
+                    existing.steps.getOrNull(position.toInt()) ?: error("The macro steps changed. Reopen the editor.")
+                wait != null && position == null && wait in 1.0..Int.MAX_VALUE.toDouble() && wait % 1.0 == 0.0 ->
+                    Step("wait", null, null, BING_PACKAGE, BING_PACKAGE, 0L, waitMs = wait.toLong())
+                else -> error("Invalid macro step.")
+            }
+        }
+        entries.put(index, existing.copy(steps = steps).json())
+    }
+
+    fun deleteMacro(id: String) = edit { state ->
+        val entries = state.optJSONArray("macros") ?: JSONArray()
+        val index = macroIndex(entries, id)
+        val recordings = state.getJSONArray("recordings")
+        val reference = (0 until recordings.length()).asSequence()
+            .map { Recording.read(recordings.getJSONObject(it)) }
+            .firstOrNull { recording -> recording.steps.any { it.macroId == id } }
+        check(reference == null) { "This macro is used by ${reference?.name}." }
+        entries.remove(index)
+    }
+
+    private fun macroIndex(entries: JSONArray, id: String): Int =
+        (0 until entries.length()).firstOrNull { entries.getJSONObject(it).getString("id") == id }
+            ?: error("Macro no longer exists.")
 
     fun save(target: String, steps: List<Step>) = edit { state ->
         val recordings = state.getJSONArray("recordings")

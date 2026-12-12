@@ -64,6 +64,40 @@ class ActionRecorderModule : Module() {
             }
         }.runOnQueue(Queues.MAIN)
 
+        AsyncFunction("macros") {
+            storage.macros().map { macro ->
+                mapOf("id" to macro.id, "name" to macro.name, "steps" to macro.steps.map {
+                    mapOf("action" to it.action, "waitMs" to it.waitMs.toDouble())
+                })
+            }
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("startMacroRecording") { title: String ->
+            val name = storage.validateMacroName(title)
+            require(storage.macros().none { it.name.equals(name, true) }) { "A macro with that name already exists." }
+            service().startMacroRecording(name)
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("recordMoreMacroSteps") { id: String ->
+            val macro = storage.macros().firstOrNull { it.id == id } ?: error("Macro no longer exists.")
+            service().startMacroRecording(macro.name, macro.id)
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("editMacro") { id: String, order: List<Map<String, Double>> ->
+            checkIdle()
+            storage.editMacro(id, order)
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("renameMacro") { id: String, title: String ->
+            checkIdle()
+            storage.renameMacro(id, title)
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("deleteMacro") { id: String ->
+            checkIdle()
+            storage.deleteMacro(id)
+        }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("rename") { id: String, title: String ->
             checkIdle()
             storage.rename(id, title)
@@ -75,9 +109,7 @@ class ActionRecorderModule : Module() {
         }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("replay") { id: String ->
-            val entry = storage.recordings().firstOrNull { it.id == id } ?: error("Recording no longer exists.")
-            check(entry.steps.isNotEmpty()) { "This recording has no actions." }
-            service().startReplay(entry)
+            service().startReplay(storage.prepareReplay(id))
         }.runOnQueue(Queues.MAIN)
     }
 

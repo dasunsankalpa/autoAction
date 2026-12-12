@@ -26,10 +26,78 @@ function formatDuration(ms) {
   return `${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
+function MacroEditor({ macro, busy, connected, error, onClose, onSave }) {
+  const [steps, setSteps] = useState(() => macro.steps.map((step, index) => ({
+    ...step, index, key: `step-${index}`,
+  })));
+  const [seconds, setSeconds] = useState("2");
+  const nextWait = useRef(0);
+  const waitMs = Number(seconds) * 1000;
+  const validWait = /^\d+(\.\d{1,3})?$/.test(seconds) &&
+    waitMs >= 1 && waitMs <= 2147483647;
+  const order = steps.map(step => step.index === undefined ? { waitMs: step.waitMs } : { index: step.index });
+
+  function moveStep(index, distance) {
+    setSteps(current => {
+      const reordered = [...current];
+      const [step] = reordered.splice(index, 1);
+      reordered.splice(index + distance, 0, step);
+      return reordered;
+    });
+  }
+
+  function addWait() {
+    const key = `wait-${nextWait.current++}`;
+    setSteps(current => [...current, { key, action: "wait", waitMs: Math.round(waitMs) }]);
+  }
+
+  return (
+    <Modal visible animationType="fade" transparent onRequestClose={() => { if (!busy) onClose(); }}>
+      <View style={styles.scrim}>
+        <View style={[styles.card, styles.renameCard, styles.macroEditor]}>
+          <Text style={styles.cardTitle}>Edit {macro.name}</Text>
+          <ScrollView keyboardShouldPersistTaps="handled" style={styles.macroEditorScroll}
+            contentContainerStyle={styles.macroSteps}>
+            {steps.map((step, index) => (
+              <View style={styles.macroStep} key={step.key}>
+                <Text style={styles.copy}>
+                  {index + 1}. {step.action === "wait" ? `Wait ${step.waitMs / 1000}s` :
+                    ({ click: "Click", back: "Back", manual_scroll: "Scroll" }[step.action] ?? step.action)}
+                </Text>
+                <View style={styles.row}>
+                  <Btn label="Move up" secondary disabled={busy || index === 0} onPress={() => moveStep(index, -1)} />
+                  <Btn label="Move down" secondary disabled={busy || index === steps.length - 1}
+                    onPress={() => moveStep(index, 1)} />
+                  <Btn label="Remove" secondary disabled={busy}
+                    onPress={() => setSteps(current => current.filter(item => item.key !== step.key))} />
+                </View>
+              </View>
+            ))}
+            <Text style={styles.copy}>Wait duration in seconds</Text>
+            <TextInput accessibilityLabel="Wait duration in seconds" value={seconds} onChangeText={setSeconds}
+              editable={!busy} keyboardType="decimal-pad" style={styles.input} />
+            <Btn label="Add Wait" secondary disabled={busy || !validWait} onPress={addWait} />
+          </ScrollView>
+          {!!error && <Text style={styles.copy}>{error}</Text>}
+          <View style={styles.row}>
+            <Btn label="Save Changes" disabled={busy || !steps.length} onPress={() => onSave(order, false)} />
+            <Btn label="Save & Record More" secondary disabled={busy || !connected || !steps.length}
+              onPress={() => onSave(order, true)} />
+            <Btn label="Cancel" secondary disabled={busy} onPress={onClose} />
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 export default function App() {
   const [state, setState] = useState(initial);
   const [recordings, setRecordings] = useState([]);
+  const [macros, setMacros] = useState([]);
   const [rename, setRename] = useState(null);
+  const [macroNameDialog, setMacroNameDialog] = useState(null);
+  const [editingMacro, setEditingMacro] = useState(null);
   const [title, setTitle] = useState("");
   const [accountCount, setAccountCount] = useState(null);
   const [accountCountDraft, setAccountCountDraft] = useState(null);
@@ -65,8 +133,9 @@ export default function App() {
 
   async function refreshList() {
     if (!recorder) return;
-    const list = await recorder.recordings();
+    const [list, macroList] = await Promise.all([recorder.recordings(), recorder.macros()]);
     setRecordings(list);
+    setMacros(macroList);
   }
 
   useEffect(() => {
@@ -126,6 +195,53 @@ export default function App() {
     ]);
   }
 
+  function openMacroNameDialog(macro = {}) {
+    setError("");
+    setTitle(macro.name ?? "");
+    setMacroNameDialog(macro);
+  }
+
+  function closeNameDialog() {
+    setRename(null);
+    setMacroNameDialog(null);
+  }
+
+  function saveName() {
+    run(async () => {
+      if (rename) await recorder.rename(rename.id, title);
+      else if (macroNameDialog?.id) await recorder.renameMacro(macroNameDialog.id, title);
+      else {
+        await recorder.startMacroRecording(title);
+        resetRecordingPanel();
+      }
+      closeNameDialog();
+    });
+  }
+
+  function saveMacroChanges(order, recordMore) {
+    run(async () => {
+      await recorder.editMacro(editingMacro.id, order);
+      setEditingMacro(null);
+      if (recordMore) {
+        await recorder.recordMoreMacroSteps(editingMacro.id);
+        resetRecordingPanel();
+      }
+    });
+  }
+
+  function deleteMacro(macro) {
+    Alert.alert("Delete macro", `Permanently delete "${macro.name}"?`, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Delete", style: "destructive", onPress: () => run(() => recorder.deleteMacro(macro.id)) },
+    ]);
+  }
+
+  function resetRecordingPanel() {
+    panPos.setValue({ x: 0, y: 0 });
+    panPos.setOffset({ x: 0, y: 0 });
+    setShowPanel(true);
+  }
+
   async function handleStartRecording() {
     if (!state.connected) {
       Alert.alert("Accessibility service required",
@@ -135,9 +251,7 @@ export default function App() {
         ]);
       return;
     }
-    panPos.setValue({ x: 0, y: 0 });
-    panPos.setOffset({ x: 0, y: 0 });
-    setShowPanel(true);
+    resetRecordingPanel();
     run(() => recorder.startRecording());
   }
 
@@ -233,7 +347,8 @@ export default function App() {
 
             <View style={styles.card}>
               <Text style={styles.cardTitle}>
-                {recording ? "Recording in Bing…" : paused ? "Paused" : replaying ? "Replaying in Bing…" : "Ready"}
+                {recording ? (state.recordingMacro ? `Recording macro ${state.recordingMacro}…` : "Recording in Bing…")
+                  : paused ? "Paused" : replaying ? "Replaying in Bing…" : "Ready"}
               </Text>
               <Text style={styles.copy}>
                 {state.message}
@@ -262,6 +377,23 @@ export default function App() {
                     onPress={() => { setRename(item); setTitle(item.name); }} />
                   <Btn label="Delete" danger disabled={busy || (!idle && !unsaved)}
                     onPress={() => remove(item)} />
+                </View>
+              </View>
+            ))}
+
+            <Text style={styles.section}>Macros</Text>
+            <Btn label="Create Macro" onPress={() => openMacroNameDialog()}
+              disabled={!state.connected || !idle || busy} />
+            {macros.length === 0 && <Text style={styles.subheading}>No macros saved.</Text>}
+            {macros.map(macro => (
+              <View style={styles.card} key={macro.id}>
+                <Text style={styles.cardTitle}>{macro.name}</Text>
+                <Text style={styles.copy}>{macro.steps.length} {macro.steps.length === 1 ? "step" : "steps"}</Text>
+                <View style={styles.row}>
+                  <Btn label="Edit" disabled={!idle || busy}
+                    onPress={() => { setError(""); setEditingMacro(macro); }} />
+                  <Btn label="Rename" secondary disabled={!idle || busy} onPress={() => openMacroNameDialog(macro)} />
+                  <Btn label="Delete" danger disabled={!idle || busy} onPress={() => deleteMacro(macro)} />
                 </View>
               </View>
             ))}
@@ -339,16 +471,28 @@ export default function App() {
         </View>
       </Modal>
 
-      <Modal visible={!!rename} animationType="fade" transparent onRequestClose={() => setRename(null)}>
+      {editingMacro && (
+        <MacroEditor macro={editingMacro} busy={busy} connected={state.connected} error={error}
+          onClose={() => { setError(""); setEditingMacro(null); }} onSave={saveMacroChanges} />
+      )}
+
+      <Modal visible={!!(rename || macroNameDialog)} animationType="fade" transparent
+        onRequestClose={() => { if (!busy) closeNameDialog(); }}>
         <View style={styles.scrim}>
           <View style={[styles.card, styles.renameCard]}>
-            <Text style={styles.cardTitle}>Rename recording</Text>
-            <TextInput accessibilityLabel="Recording name" value={title} onChangeText={setTitle}
-              style={styles.input} maxLength={80} />
+            <Text style={styles.cardTitle}>
+              {rename ? "Rename recording" : macroNameDialog?.id ? "Rename macro" : "Create Macro"}
+            </Text>
+            <TextInput accessibilityLabel={rename ? "Recording name" : "Macro name"} value={title} onChangeText={setTitle}
+              editable={!busy} style={styles.input} maxLength={80} />
+            {!!macroNameDialog && !macroNameDialog.id && (
+              <Text style={styles.copy}>Open Bing after starting, then use the recorder overlay to capture the macro.</Text>
+            )}
+            {!!error && <Text style={styles.copy}>{error}</Text>}
             <View style={styles.row}>
-              <Btn label="Save" disabled={!title.trim() || busy}
-                onPress={() => run(async () => { await recorder.rename(rename.id, title); setRename(null); })} />
-              <Btn label="Cancel" secondary onPress={() => setRename(null)} />
+              <Btn label={rename || macroNameDialog?.id ? "Save" : "Start Macro Recording"}
+                disabled={!title.trim() || busy} onPress={saveName} />
+              <Btn label="Cancel" secondary disabled={busy} onPress={closeNameDialog} />
             </View>
           </View>
         </View>
@@ -402,5 +546,9 @@ const styles = StyleSheet.create({
   panelBtnText: { color: "#fff", fontWeight: "700", fontSize: 13 },
   scrim: { flex: 1, backgroundColor: "#0008", justifyContent: "center", padding: 24 },
   renameCard: { gap: 16 },
+  macroEditor: { maxHeight: "85%", flexShrink: 1 },
+  macroEditorScroll: { flexShrink: 1 },
+  macroSteps: { gap: 12 },
+  macroStep: { gap: 6 },
   input: { borderColor: "#90ae9e", borderWidth: 1, borderRadius: 8, color: "#132723", padding: 12 },
 });
