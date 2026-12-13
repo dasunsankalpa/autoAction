@@ -145,19 +145,32 @@ internal class RecordingStore(context: Context) {
 
     fun prepareReplay(id: String): Recording {
         val recording = recordings().firstOrNull { it.id == id } ?: error("Recording no longer exists.")
-        check(recording.steps.isNotEmpty()) { "This recording has no actions." }
-        if (recording.steps.none { it.action == "macro" }) return recording
-        val library = macros().associateBy(SavedMacro::id)
-        return recording.copy(steps = recording.steps.flatMap { step ->
-            if (step.action != "macro") listOf(step)
-            else {
-                val macro = library[step.macroId] ?: error("A macro used by this recording is missing.")
-                check(macro.steps.isNotEmpty()) { "Macro ${macro.name} has no steps." }
-                macro.steps.mapIndexed { index, action ->
-                    if (index == 0) action.copy(delay = step.delay) else action
+        return resolveReplaySteps(listOf(recording)).single()
+    }
+
+    fun prepareReplayQueue(): List<Recording> {
+        val saved = recordings()
+        check(saved.isNotEmpty()) { "There are no saved recordings." }
+        return resolveReplaySteps(saved)
+    }
+
+    private fun resolveReplaySteps(saved: List<Recording>): List<Recording> {
+        val library by lazy { macros().associateBy(SavedMacro::id) }
+        return saved.map { recording ->
+            check(recording.steps.isNotEmpty()) { "This recording has no actions." }
+            if (recording.steps.none { it.action == "macro" }) return@map recording
+            val steps = recording.steps.flatMap { step ->
+                if (step.action != "macro") listOf(step)
+                else {
+                    val macro = library[step.macroId] ?: error("A macro used by this recording is missing.")
+                    check(macro.steps.isNotEmpty()) { "Macro ${macro.name} has no steps." }
+                    macro.steps.mapIndexed { index, action ->
+                        if (index == 0) action.copy(delay = step.delay) else action
+                    }
                 }
             }
-        })
+            recording.copy(steps = steps)
+        }
     }
 
     fun validateMacroName(title: String): String = title.trim().also { name ->

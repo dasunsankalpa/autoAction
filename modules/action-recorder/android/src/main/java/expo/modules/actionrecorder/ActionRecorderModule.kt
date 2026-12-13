@@ -114,9 +114,8 @@ class ActionRecorderModule : Module() {
             service().startReplay(storage.prepareReplay(id))
         }.runOnQueue(Queues.MAIN)
 
-        AsyncFunction("continuousReplay") { id: String ->
-            val count = settings.getInt(ACCOUNT_COUNT_KEY, DEFAULT_ACCOUNT_COUNT)
-            service().startReplay(storage.prepareReplay(id), passCount = count)
+        AsyncFunction("runAllRecords") {
+            service().startReplayQueue(storage.prepareReplayQueue())
         }.runOnQueue(Queues.MAIN)
     }
 
