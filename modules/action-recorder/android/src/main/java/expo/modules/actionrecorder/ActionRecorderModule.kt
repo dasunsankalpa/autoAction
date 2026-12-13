@@ -18,6 +18,7 @@ class ActionRecorderModule : Module() {
 
     override fun definition() = ModuleDefinition {
         Name("ActionRecorder")
+        Constant("maxMacros") { MAX_MACROS }
 
         AsyncFunction("getAccountCount") {
             context.getSharedPreferences(RECORDER_SETTINGS, Context.MODE_PRIVATE)
@@ -74,7 +75,9 @@ class ActionRecorderModule : Module() {
 
         AsyncFunction("startMacroRecording") { title: String ->
             val name = storage.validateMacroName(title)
-            require(storage.macros().none { it.name.equals(name, true) }) { "A macro with that name already exists." }
+            val macros = storage.macros()
+            check(macros.size < MAX_MACROS) { "You can save up to $MAX_MACROS macros." }
+            require(macros.none { it.name.equals(name, true) }) { "A macro with that name already exists." }
             service().startMacroRecording(name)
         }.runOnQueue(Queues.MAIN)
 

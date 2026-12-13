@@ -56,6 +56,7 @@ class RecorderService : AccessibilityService() {
     private var overlayMode: String? = null
     private var macroCapture: MacroCapture? = null
     private var macroPicker: List<SavedMacro>? = null
+    private var recordingMacros = emptyList<SavedMacro>()
     private var manualScrollSize = ScrollSize.MEDIUM
     private var manualScrollDown = true
     private var manualScrollCount = 0
@@ -121,12 +122,13 @@ class RecorderService : AccessibilityService() {
 
     private fun startRecording(macro: MacroCapture?) {
         check(mode == "idle") { "Finish the current session first." }
+        recordingMacros = if (macro == null) store.macros() else emptyList()
         macroCapture = macro
         manualScrollCount = 0
         recordingStartedAt = now()
         lastCapture = recordingStartedAt
         mode = "recording"
-        message = if (macro == null) "Open Bing, then use Click, Back, Scroll, or Macro Button."
+        message = if (macro == null) "Open Bing, then use Click, Back, Scroll, or a macro button."
             else "Open Bing to record ${macro.name}."
         showOverlay()
     }
@@ -416,19 +418,13 @@ class RecorderService : AccessibilityService() {
             showManualMessage("Open Bing to insert a macro.")
             return
         }
-        try {
-            val macros = store.macros()
-            if (macros.isEmpty()) {
-                showManualMessage("Create a macro in Bing Recorder first.")
-                return
-            }
-            macroPicker = macros
-            overlayMode = null
-            showOverlay()
-        } catch (error: Exception) {
-            Log.w("RecorderService", "Could not load the macro picker.", error)
-            showManualMessage("Could not load saved macros.")
+        if (recordingMacros.isEmpty()) {
+            showManualMessage("Create a macro in Bing Recorder first.")
+            return
         }
+        macroPicker = recordingMacros
+        overlayMode = null
+        showOverlay()
     }
 
     private fun closeMacroPicker() {
@@ -443,7 +439,7 @@ class RecorderService : AccessibilityService() {
         ) {
             showManualMessage("Inserted ${macro.name}.")
         } else showManualMessage("Open Bing to insert a macro.")
-        closeMacroPicker()
+        if (macroPicker != null) closeMacroPicker()
     }
 
     private fun advance() {
@@ -764,6 +760,7 @@ class RecorderService : AccessibilityService() {
         stopAfterManual = false
         macroCapture = null
         macroPicker = null
+        recordingMacros = emptyList()
         mode = "idle"; pendingReplay = null; replay = null
         bingRecoveryDeadline = null
         captured.clear(); message = reason; hideOverlay()
@@ -800,7 +797,7 @@ class RecorderService : AccessibilityService() {
             row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
             pill.addView(row)
         }
-        fun chip(label: String, color: Int, action: () -> Unit) {
+        fun chip(label: String, color: Int, action: () -> Unit): Button {
             val btn = Button(ctx).apply {
                 text = label; isAllCaps = false; textSize = 12f
                 if (choices != null) { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
@@ -815,6 +812,7 @@ class RecorderService : AccessibilityService() {
                 if (choices != null) LinearLayout.LayoutParams.MATCH_PARENT else LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(4, 0, 4, 0) })
+            return btn
         }
         if (choices != null && manualControls) {
             pill.addView(TextView(ctx).apply {
@@ -852,7 +850,18 @@ class RecorderService : AccessibilityService() {
                     showOverlay()
                 }
                 addRow()
-                if (macroCapture == null) chip("Macro Button", 0xFF_195847.toInt(), ::openMacroPicker)
+                if (macroCapture == null && recordingMacros.size in 1..MAX_MACROS) {
+                    val available = resources.displayMetrics.widthPixels - pill.paddingLeft - pill.paddingRight
+                    val buttonWidth = (available / recordingMacros.size - 8).coerceAtLeast(1)
+                    recordingMacros.forEach { macro ->
+                        chip(macro.name, 0xFF_195847.toInt()) { insertMacro(macro) }.apply {
+                            maxWidth = buttonWidth
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
+                    }
+                    addRow()
+                } else if (macroCapture == null) chip("Macro Button", 0xFF_195847.toInt(), ::openMacroPicker)
                 chip("⏸ Pause", 0xFF_195847.toInt(), ::pauseToggle)
                 chip("⏹ Stop", 0xFF_7a3010.toInt(), ::stop)
                 chip("✕", 0xFF_5a1a1a.toInt(), ::cancel)

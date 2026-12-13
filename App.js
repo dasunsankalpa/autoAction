@@ -383,7 +383,10 @@ export default function App() {
 
             <Text style={styles.section}>Macros</Text>
             <Btn label="Create Macro" onPress={() => openMacroNameDialog()}
-              disabled={!state.connected || !idle || busy} />
+              disabled={!state.connected || !idle || busy || macros.length >= recorder.maxMacros} />
+            {macros.length >= recorder.maxMacros && (
+              <Text style={styles.subheading}>You can save up to {recorder.maxMacros} macros.</Text>
+            )}
             {macros.length === 0 && <Text style={styles.subheading}>No macros saved.</Text>}
             {macros.map(macro => (
               <View style={styles.card} key={macro.id}>

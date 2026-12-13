@@ -8,6 +8,7 @@ import java.io.File
 import java.util.UUID
 
 internal const val MAX_RUNS = 100
+internal const val MAX_MACROS = 3
 
 internal data class TouchPoint(val x: Float, val y: Float)
 
@@ -168,6 +169,7 @@ internal class RecordingStore(context: Context) {
     fun saveMacro(title: String, steps: List<Step>, appendToId: String?) = edit { state ->
         val entries = state.optJSONArray("macros") ?: JSONArray().also { state.put("macros", it) }
         if (appendToId == null) {
+            check(entries.length() < MAX_MACROS) { "You can save up to $MAX_MACROS macros." }
             val name = validateMacroName(title)
             require((0 until entries.length()).none { entries.getJSONObject(it).getString("name").equals(name, true) }) {
                 "A macro with that name already exists."
