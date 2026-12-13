@@ -8,29 +8,19 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
-private const val RECORDER_SETTINGS = "recorder_settings"
-private const val ACCOUNT_COUNT_KEY = "account_count"
-private const val DEFAULT_ACCOUNT_COUNT = 6
-
 class ActionRecorderModule : Module() {
     private val context get() = checkNotNull(appContext.reactContext)
     private val storage get() = RecordingStore(context)
-    private val settings get() = context.getSharedPreferences(RECORDER_SETTINGS, Context.MODE_PRIVATE)
 
     override fun definition() = ModuleDefinition {
         Name("ActionRecorder")
         Constant("maxMacros") { MAX_MACROS }
 
-        AsyncFunction("getAccountCount") {
-            settings.getInt(ACCOUNT_COUNT_KEY, DEFAULT_ACCOUNT_COUNT)
-        }
-
-        AsyncFunction("setAccountCount") { count: Double ->
-            require(count in 1.0..Int.MAX_VALUE.toDouble() && count % 1.0 == 0.0) {
-                "Enter a positive whole number for Account Count."
+        OnCreate {
+            val preferences = context.getSharedPreferences("recorder_settings", Context.MODE_PRIVATE)
+            if (preferences.contains("account_count")) {
+                preferences.edit().remove("account_count").apply()
             }
-            val saved = settings.edit().putInt(ACCOUNT_COUNT_KEY, count.toInt()).commit()
-            check(saved) { "Account Count could not be saved. Try again." }
         }
 
         AsyncFunction("state") {

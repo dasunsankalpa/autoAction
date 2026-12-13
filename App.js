@@ -99,9 +99,6 @@ export default function App() {
   const [macroNameDialog, setMacroNameDialog] = useState(null);
   const [editingMacro, setEditingMacro] = useState(null);
   const [title, setTitle] = useState("");
-  const [accountCount, setAccountCount] = useState(null);
-  const [accountCountDraft, setAccountCountDraft] = useState(null);
-  const [loadingAccountCount, setLoadingAccountCount] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showPanel, setShowPanel] = useState(false);
@@ -122,9 +119,6 @@ export default function App() {
   const unsaved = state.mode === "unsaved";
   const replaying = state.mode === "replaying";
   const active = recording || paused || replaying || unsaved;
-  const countToSave = Number(accountCountDraft);
-  const validAccountCount = /^\d+$/.test(accountCountDraft ?? "") &&
-    countToSave >= 1 && countToSave <= 2147483647;
 
   useEffect(() => {
     if (active) setShowPanel(true);
@@ -158,10 +152,6 @@ export default function App() {
       } finally { pending = false; }
     }
     refreshList().catch(f => { if (subscribed) setError(f.message); });
-    recorder.getAccountCount()
-      .then(count => { if (subscribed) setAccountCount(count); })
-      .catch(f => { if (subscribed) setError(f.message); })
-      .finally(() => { if (subscribed) setLoadingAccountCount(false); });
     void refresh();
     const timer = setInterval(refresh, 450);
     const appState = AppState.addEventListener("change", m => {
@@ -267,28 +257,6 @@ export default function App() {
     run(() => recorder.replay(item.id));
   }
 
-  function editAccountCount() {
-    setError("");
-    if (accountCount !== null) {
-      setAccountCountDraft(String(accountCount));
-      return;
-    }
-    run(async () => {
-      const count = await recorder.getAccountCount();
-      setAccountCount(count);
-      setAccountCountDraft(String(count));
-    });
-  }
-
-  function saveAccountCount() {
-    if (!validAccountCount) return;
-    run(async () => {
-      await recorder.setAccountCount(countToSave);
-      setAccountCount(countToSave);
-      setAccountCountDraft(null);
-    });
-  }
-
   function handleStop() { run(() => recorder.stop()); }
   function handleCancel() {
     Alert.alert("Cancel recording", "Discard all captured actions?", [
@@ -359,9 +327,6 @@ export default function App() {
                 onPress={handleStartRecording}
               />
             </View>
-
-            <Btn label={accountCount === null ? "Account Count" : `Account Count: ${accountCount}`}
-              secondary disabled={busy || !idle || loadingAccountCount} onPress={editAccountCount} />
 
             <Text style={styles.section}>Saved recordings</Text>
             <Btn label="Run All Records" secondary
@@ -457,25 +422,6 @@ export default function App() {
           </View>
         </Animated.View>
       )}
-
-      <Modal visible={accountCountDraft !== null} animationType="fade" transparent
-        onRequestClose={() => { if (!busy) setAccountCountDraft(null); }}>
-        <View style={styles.scrim}>
-          <View style={[styles.card, styles.renameCard]}>
-            <Text style={styles.cardTitle}>Account Count</Text>
-            <TextInput accessibilityLabel="Account Count" value={accountCountDraft ?? ""}
-              onChangeText={setAccountCountDraft} keyboardType="number-pad"
-              editable={!busy} style={styles.input} maxLength={10} />
-            {(error || !validAccountCount) && (
-              <Text style={styles.copy}>{error || "Enter a positive whole number."}</Text>
-            )}
-            <View style={styles.row}>
-              <Btn label="Save" disabled={!validAccountCount || busy} onPress={saveAccountCount} />
-              <Btn label="Cancel" secondary disabled={busy} onPress={() => setAccountCountDraft(null)} />
-            </View>
-          </View>
-        </View>
-      </Modal>
 
       {editingMacro && (
         <MacroEditor macro={editingMacro} busy={busy} connected={state.connected} error={error}
