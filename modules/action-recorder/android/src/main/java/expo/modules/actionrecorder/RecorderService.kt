@@ -27,6 +27,7 @@ internal const val BING_PACKAGE = "com.microsoft.bing"
 
 private const val CHECK_MS = 180L
 private const val SETTLE_MS = 800L
+private const val REPLAY_START_DELAY_MS = 3000L
 private const val REPLAY_TIMEOUT_MS = 8000L
 private const val POST_CLICK_WAIT_MS = 3000L
 private const val CLICK_TARGET_WAIT_MS = 2500L
@@ -72,6 +73,8 @@ class RecorderService : AccessibilityService() {
     private val captured = mutableListOf<Step>()
     private var replay: Recording? = null
     private var replayIndex = 0
+    private var continuousPassCount: Int? = null
+    private var completedPasses = 0
     private var nextActionAt = 0L
     private var pendingReplay: PendingReplay? = null
     private var bingRecoveryDeadline: Long? = null
@@ -133,17 +136,20 @@ class RecorderService : AccessibilityService() {
         showOverlay()
     }
 
-    internal fun startReplay(recording: Recording) {
+    internal fun startReplay(recording: Recording, passCount: Int? = null) {
         check(mode == "idle") { "Finish the current session first." }
+        require(passCount == null || passCount > 0) { "Account Count must be a positive whole number." }
         replay = recording
         replayIndex = 0
+        continuousPassCount = passCount
+        completedPasses = 0
         clickRetryUntil = 0L
         bingRecoveryDeadline = null
         triedBingRecovery = false
         pauseRequested = false
-        nextActionAt = now() + 3000L
+        nextActionAt = now() + REPLAY_START_DELAY_MS
         mode = "replaying"
-        message = "Opening Bing… replay starts automatically."
+        message = replayMessage("Opening Bing… replay starts automatically.")
         showOverlay()
         if (!openBing()) finish("Bing could not be opened. Check that it is installed.")
     }
@@ -204,7 +210,7 @@ class RecorderService : AccessibilityService() {
                     }
                     if (clickRetryUntil > 0) clickRetryUntil += pausedFor
                     mode = "replaying"
-                    message = "Replay resumed."
+                    message = replayMessage("Replay resumed.")
                 }
             }
             "replaying" -> {
@@ -476,7 +482,7 @@ class RecorderService : AccessibilityService() {
             if (time >= nextActionAt + 20_000L) {
                 finish("Replay stopped because Bing was no longer in front.")
             } else {
-                message = "Waiting for Bing."
+                message = replayMessage("Waiting for Bing.")
             }
             return
         }
@@ -498,14 +504,14 @@ class RecorderService : AccessibilityService() {
             pendingReplay = null
             replayIndex++
             if (replayIndex >= run.steps.size) {
-                finish("Replay finished. $replayIndex actions replayed.")
-                return
+                if (!advanceReplayPass(time)) return
+            } else {
+                val previousAction = inFlight.step.action
+                val minDelay = if (previousAction == "click" || previousAction == "long_click")
+                    POST_CLICK_WAIT_MS else 100L
+                nextActionAt = time + run.steps[replayIndex].delay.coerceIn(minDelay, 5000L)
+                message = replayMessage("Replaying ${replayIndex + 1} of ${run.steps.size}.")
             }
-            val previousAction = inFlight.step.action
-            val minDelay = if (previousAction == "click" || previousAction == "long_click")
-                POST_CLICK_WAIT_MS else 100L
-            nextActionAt = time + run.steps[replayIndex].delay.coerceIn(minDelay, 5000L)
-            message = "Replaying ${replayIndex + 1} of ${run.steps.size}."
             if (pauseRequested) {
                 pauseAt = now()
                 pauseRequested = false
@@ -546,6 +552,29 @@ class RecorderService : AccessibilityService() {
             else failReplayStep("No usable Bing target or Android rejected the action.")
         }
     }
+
+    private fun advanceReplayPass(time: Long): Boolean {
+        val count = continuousPassCount
+        if (count == null) {
+            finish("Replay finished. $replayIndex actions replayed.")
+            return false
+        }
+        completedPasses++
+        if (completedPasses >= count) {
+            finish("Continuous Replay finished. $completedPasses of $count passes completed.")
+            return false
+        }
+        replayIndex = 0
+        clickRetryUntil = 0L
+        bingRecoveryDeadline = null
+        triedBingRecovery = false
+        nextActionAt = time + REPLAY_START_DELAY_MS
+        message = replayMessage("Starting from the first action.")
+        return true
+    }
+
+    private fun replayMessage(text: String): String =
+        continuousPassCount?.let { "Pass ${completedPasses + 1} of $it. $text" } ?: text
 
     private fun isBingHomeForBack(): Boolean {
         val currentWindows = windows
@@ -763,6 +792,8 @@ class RecorderService : AccessibilityService() {
         recordingMacros = emptyList()
         mode = "idle"; pendingReplay = null; replay = null
         bingRecoveryDeadline = null
+        continuousPassCount = null
+        completedPasses = 0
         captured.clear(); message = reason; hideOverlay()
     }
 

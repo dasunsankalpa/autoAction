@@ -15,22 +15,21 @@ private const val DEFAULT_ACCOUNT_COUNT = 6
 class ActionRecorderModule : Module() {
     private val context get() = checkNotNull(appContext.reactContext)
     private val storage get() = RecordingStore(context)
+    private val settings get() = context.getSharedPreferences(RECORDER_SETTINGS, Context.MODE_PRIVATE)
 
     override fun definition() = ModuleDefinition {
         Name("ActionRecorder")
         Constant("maxMacros") { MAX_MACROS }
 
         AsyncFunction("getAccountCount") {
-            context.getSharedPreferences(RECORDER_SETTINGS, Context.MODE_PRIVATE)
-                .getInt(ACCOUNT_COUNT_KEY, DEFAULT_ACCOUNT_COUNT)
+            settings.getInt(ACCOUNT_COUNT_KEY, DEFAULT_ACCOUNT_COUNT)
         }
 
         AsyncFunction("setAccountCount") { count: Double ->
             require(count in 1.0..Int.MAX_VALUE.toDouble() && count % 1.0 == 0.0) {
                 "Enter a positive whole number for Account Count."
             }
-            val saved = context.getSharedPreferences(RECORDER_SETTINGS, Context.MODE_PRIVATE)
-                .edit().putInt(ACCOUNT_COUNT_KEY, count.toInt()).commit()
+            val saved = settings.edit().putInt(ACCOUNT_COUNT_KEY, count.toInt()).commit()
             check(saved) { "Account Count could not be saved. Try again." }
         }
 
@@ -113,6 +112,11 @@ class ActionRecorderModule : Module() {
 
         AsyncFunction("replay") { id: String ->
             service().startReplay(storage.prepareReplay(id))
+        }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("continuousReplay") { id: String ->
+            val count = settings.getInt(ACCOUNT_COUNT_KEY, DEFAULT_ACCOUNT_COUNT)
+            service().startReplay(storage.prepareReplay(id), passCount = count)
         }.runOnQueue(Queues.MAIN)
     }
 

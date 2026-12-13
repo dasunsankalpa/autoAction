@@ -255,7 +255,7 @@ export default function App() {
     run(() => recorder.startRecording());
   }
 
-  async function handleReplay(item) {
+  async function handleReplay(item, continuous = false) {
     if (!state.connected) {
       Alert.alert("Accessibility service required",
         "Enable Bing Recorder in Accessibility Settings first.", [
@@ -264,7 +264,7 @@ export default function App() {
         ]);
       return;
     }
-    run(() => recorder.replay(item.id));
+    run(() => continuous ? recorder.continuousReplay(item.id) : recorder.replay(item.id));
   }
 
   function editAccountCount() {
@@ -378,6 +378,8 @@ export default function App() {
                   <Btn label="Delete" danger disabled={busy || (!idle && !unsaved)}
                     onPress={() => remove(item)} />
                 </View>
+                <Btn label="Continuous Replay" secondary disabled={!state.connected || !idle || busy}
+                  onPress={() => handleReplay(item, true)} />
               </View>
             ))}
 
