@@ -2,7 +2,6 @@ package expo.modules.actionrecorder
 
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.provider.Settings
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -26,8 +25,7 @@ class ActionRecorderModule : Module() {
         AsyncFunction("state") {
             RecorderService.current?.state() ?: mapOf(
                 "connected" to false, "mode" to "idle", "count" to 0,
-                "message" to if (Build.VERSION.SDK_INT < 31) "This recorder requires Android 12 or later."
-                    else "Enable Bing Recorder in Android Accessibility settings.",
+                "message" to "Enable Bing Recorder in Android Accessibility settings.",
             )
         }.runOnQueue(Queues.MAIN)
 

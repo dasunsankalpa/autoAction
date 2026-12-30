@@ -34,6 +34,8 @@ export default {
         backgroundColor: '#132723',
       },
       versionCode: 3,
+      // Android 11 is the minimum supported version.
+      minSdkVersion: 30,
       blockedPermissions,
     },
     extra: {

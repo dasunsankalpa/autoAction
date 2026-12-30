@@ -6,7 +6,6 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Handler
-import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
 import android.text.TextUtils
@@ -91,7 +90,6 @@ class RecorderService : AccessibilityService() {
     }
 
     override fun onServiceConnected() {
-        if (Build.VERSION.SDK_INT < 31) { disableSelf(); return }
         current = this
         handler.removeCallbacks(ticker)
         handler.post(ticker)
